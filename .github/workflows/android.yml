@@ -10,7 +10,7 @@ on:
         default: check
 
 concurrency:
-  group: psysonic-android-${{ inputs.mode }}
+  group: psysonic-android-v2-${{ inputs.mode }}
   cancel-in-progress: true
 
 permissions:
