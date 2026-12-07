@@ -158,7 +158,7 @@ describe('local playback eviction server scope', () => {
 
 describe('bulk offline index removal', () => {
   it('removes the intended rows in one store update and preserves other owners', () => {
-    const entries = Object.fromEntries(Array.from({ length: 5500 }, (_, i) => {
+    const entries: Record<string, LocalPlaybackEntry> = Object.fromEntries(Array.from({ length: 5500 }, (_, i) => {
       const entry = { ...ephemeralEntry('a.test', `t${i}`, `/media/${i}.flac`), tier: 'library' as const };
       return [localPlaybackEntryKey(entry.serverIndexKey, entry.trackId), entry];
     }));
