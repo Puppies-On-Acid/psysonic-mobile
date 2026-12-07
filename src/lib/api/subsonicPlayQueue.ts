@@ -6,8 +6,7 @@ import {
 } from '@/lib/server/navidromeCanonicalCheckpointStatus';
 import {
   activeServerIdForExternalIngress,
-  normalizeNavidromeExternalArtworkId,
-  normalizeNavidromeExternalId,
+  createNavidromeExternalIdNormalizer,
 } from '@/lib/server/navidromeCanonicalExternalId';
 import { resolveStorageServerIndexKey } from '@/lib/server/serverIndexKey';
 
@@ -19,14 +18,14 @@ function parsePlayQueueResponse(
 ): PlayQueueResult {
   const pq = data.playQueue;
   if (!serverId) return { current: pq?.current, position: pq?.position, songs: pq?.entry ?? [] };
-  const normalizeId = (id: string) => normalizeNavidromeExternalId(serverId, id);
+  const { id: normalizeId, artworkId: normalizeArtworkId } = createNavidromeExternalIdNormalizer(serverId);
   const songs = (pq?.entry ?? []).map(song => ({
     ...song,
     id: normalizeId(song.id),
     albumId: normalizeId(song.albumId),
     ...(song.artistId ? { artistId: normalizeId(song.artistId) } : {}),
     ...(song.coverArt
-      ? { coverArt: normalizeNavidromeExternalArtworkId(serverId, song.coverArt) }
+      ? { coverArt: normalizeArtworkId(song.coverArt) }
       : {}),
     ...(song.artists
       ? {

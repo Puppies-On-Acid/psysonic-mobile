@@ -297,12 +297,18 @@ export function installAndroidAutoSnapshot(): () => void {
     const startedAt = performance.now();
     try {
       const snapshot = await buildCarSnapshot();
+      const builtAt = performance.now();
       const json = JSON.stringify(snapshot);
+      const serializedAt = performance.now();
       host()?.saveCarSnapshot?.(json);
+      const savedAt = performance.now();
       lastSnapshot = Date.now();
       frontendDebugLog('car', JSON.stringify({
         step: 'snapshot',
-        ms: Math.round(performance.now() - startedAt),
+        ms: Math.round(savedAt - startedAt),
+        buildMs: Math.round(builtAt - startedAt),
+        serializeMs: Math.round(serializedAt - builtAt),
+        bridgeMs: Math.round(savedAt - serializedAt),
         lists: Object.keys(snapshot.lists).length,
         plays: Object.keys(snapshot.plays).length,
         kb: Math.round(json.length / 1024),
