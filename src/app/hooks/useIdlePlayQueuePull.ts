@@ -12,7 +12,7 @@ import {
   isPlaybackIdleLongEnough,
   markPlaybackIdle,
 } from '@/features/playback/store/queuePlaybackIdle';
-import { hasPendingQueueSync } from '@/features/playback/store/queueSync';
+import { hasPendingQueueSync, retryPendingQueueClears } from '@/features/playback/store/queueSync';
 import type { ConnectionStatus } from '@/lib/hooks/useConnectionStatus';
 import { canAutoIdlePlayQueuePull } from '@/app/hooks/usePlayQueueSyncLedState';
 import { IS_MOBILE_SHELL } from '@/lib/util/platform';
@@ -65,6 +65,7 @@ export function useIdlePlayQueuePull(status: ConnectionStatus) {
 
     const tick = () => {
       if (!canAutoIdlePlayQueuePull(status, orbitRole)) return;
+      if (!IS_MOBILE_SHELL || isStartupQueueSettled()) void retryPendingQueueClears();
       if (isPlaying) return;
       if (!isPlaybackIdleLongEnough(IDLE_THRESHOLD_MS)) return;
       pull();
@@ -77,6 +78,7 @@ export function useIdlePlayQueuePull(status: ConnectionStatus) {
     const startupPull = () => {
       if (disposed || startupPullDoneRef.current) return;
       startupPullDoneRef.current = true;
+      void retryPendingQueueClears();
       if (!usePlayerStore.getState().isPlaying) pull();
     };
     if (IS_MOBILE_SHELL && !startupPullDoneRef.current) {

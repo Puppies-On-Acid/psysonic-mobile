@@ -52,6 +52,7 @@ import {
   flushQueueSyncToServer,
   getLastQueueHeartbeatAt,
   hasPendingQueueSync,
+  retryPendingQueueClears,
   pushQueueOnPlaybackStart,
   setQueueServerWriteGate,
   syncQueueToServer,
@@ -66,6 +67,8 @@ import {
   isQueueNaturallyEnded,
 } from '@/features/playback/store/queuePlaybackIdle';
 import { usePlayQueueSyncSettingsStore } from '@/features/playback/store/playQueueSyncSettingsStore';
+import { useAuthStore } from '@/store/authStore';
+import { _reloadQueueClearIntentsForTest, pendingQueueClearToken } from './queueClearIntent';
 
 function track(id: string, serverId = 'srv-a'): Track {
   return { id, title: id, artist: 'A', album: 'X', albumId: 'X', duration: 100, serverId };
@@ -471,5 +474,89 @@ describe('explicit queue clears and lifecycle flushes', () => {
     syncUserQueueMutationToServer([], [ref('a2')], track('a2'), 0);
     await vi.advanceTimersByTimeAsync(5000);
     expect(savePlayQueueMock).toHaveBeenCalledExactlyOnceWith(['a2'], 'a2', 0, 'srv-a');
+  });
+});
+
+describe('durable clear intent and owner write ordering', () => {
+  const servers = [
+    { id: 'srv-a', name: 'A', url: 'https://a.test', username: 'user', password: '' },
+    { id: 'srv-b', name: 'B', url: 'https://b.test', username: 'user', password: '' },
+  ];
+  beforeEach(() => useAuthStore.setState({ servers }));
+  afterEach(() => useAuthStore.setState({ servers: [] }));
+
+  it('retains an offline clear through restart and retries on reconnect', async () => {
+    isSubsonicServerReachableMock.mockReturnValue(false);
+    syncUserQueueClearToServers([ref('a1'), ref('b1', 'b.test')]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(savePlayQueueMock).not.toHaveBeenCalled();
+    _reloadQueueClearIntentsForTest();
+    expect(pendingQueueClearToken('srv-a')).toBeDefined();
+    expect(pendingQueueClearToken('srv-b')).toBeDefined();
+
+    isSubsonicServerReachableMock.mockReturnValue(true);
+    await retryPendingQueueClears();
+    expect(savePlayQueueMock).toHaveBeenCalledWith([], undefined, undefined, 'srv-a');
+    expect(savePlayQueueMock).toHaveBeenCalledWith([], undefined, undefined, 'srv-b');
+    _reloadQueueClearIntentsForTest();
+    expect(pendingQueueClearToken('srv-a')).toBeUndefined();
+    expect(pendingQueueClearToken('srv-b')).toBeUndefined();
+  });
+
+  it('does not replay a persisted clear against a changed account', async () => {
+    isSubsonicServerReachableMock.mockReturnValue(false);
+    syncUserQueueClearToServers([ref('a1')]);
+    await vi.advanceTimersByTimeAsync(5000);
+    _reloadQueueClearIntentsForTest();
+    useAuthStore.setState({ servers: [{ ...servers[0], username: 'other' }, servers[1]] });
+    isSubsonicServerReachableMock.mockReturnValue(true);
+    await retryPendingQueueClears();
+    expect(savePlayQueueMock).not.toHaveBeenCalled();
+    expect(pendingQueueClearToken('srv-a')).toBeUndefined();
+  });
+
+  it('does not replay a persisted clear over a newer restored local queue', async () => {
+    isSubsonicServerReachableMock.mockReturnValue(false);
+    syncUserQueueClearToServers([ref('a1')]);
+    await vi.advanceTimersByTimeAsync(5000);
+    _reloadQueueClearIntentsForTest();
+    playerState.queueItems = [ref('a2')];
+    isSubsonicServerReachableMock.mockReturnValue(true);
+    await retryPendingQueueClears();
+    expect(savePlayQueueMock).not.toHaveBeenCalled();
+    expect(pendingQueueClearToken('srv-a')).toBeUndefined();
+  });
+
+  it('retains the intent on remote failure and forgets it only on acknowledgement', async () => {
+    savePlayQueueMock.mockRejectedValueOnce(new Error('offline'));
+    syncUserQueueClearToServers([ref('a1')]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(pendingQueueClearToken('srv-a')).toBeDefined();
+    await retryPendingQueueClears();
+    expect(savePlayQueueMock).toHaveBeenCalledTimes(2);
+    expect(pendingQueueClearToken('srv-a')).toBeUndefined();
+  });
+
+  it('orders a clear behind an older in-flight nonempty write', async () => {
+    let complete!: (value: undefined) => void;
+    savePlayQueueMock.mockImplementationOnce(() => new Promise<undefined>(resolve => { complete = resolve; }));
+    const old = flushQueueSyncToServer([ref('a1')], track('a1'), 1);
+    syncUserQueueClearToServers([ref('a1')]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(savePlayQueueMock).toHaveBeenCalledTimes(1);
+    complete(undefined);
+    await old;
+    await retryPendingQueueClears();
+    expect(savePlayQueueMock).toHaveBeenNthCalledWith(2, [], undefined, undefined, 'srv-a');
+    expect(pendingQueueClearToken('srv-a')).toBeUndefined();
+  });
+
+  it('cancels an offline pending clear when sync is disabled', async () => {
+    isSubsonicServerReachableMock.mockReturnValue(false);
+    syncUserQueueClearToServers([ref('a1')]);
+    usePlayQueueSyncSettingsStore.setState({ enabled: false });
+    _reloadQueueClearIntentsForTest();
+    expect(pendingQueueClearToken('srv-a')).toBeUndefined();
+    expect(savePlayQueueMock).not.toHaveBeenCalled();
   });
 });
