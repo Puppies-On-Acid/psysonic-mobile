@@ -146,7 +146,7 @@ export const usePlayerStore = create<PlayerState>()(
         // Thin-state: persist the whole ordered ref list (tiny) — no windowed
         // fat `queue: Track[]` anymore. `queueItemsIndex` doubles as the
         // restore-pending sentinel a fresh rehydrate carries back, telling
-        // `hydrateQueueFromIndex` the refs still need a full resolve.
+        // `hydrateQueueFromIndex` the refs still need their metadata window resolved.
         queueItems: state.queueItems,
         queueItemsIndex: state.queueIndex,
         queueSource: state.queueSource,

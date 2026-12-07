@@ -231,7 +231,7 @@ describe('bulk play queue normalization', () => {
       contributors: [{ artist: { id: legacyId, name: 'Artist' }, role: 'composer' }],
     }));
     apiForServerMock.mockResolvedValueOnce({ playQueue: { current: legacyId, entry } });
-    const reads = vi.spyOn(Storage.prototype, 'getItem');
+    const reads = vi.spyOn(localStorage, 'getItem');
     try {
       const queue = await fetchPlayQueueForServer(profileId);
       const canonical = canonicalNavidromeId(legacyId);
