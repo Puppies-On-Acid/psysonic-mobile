@@ -50,6 +50,9 @@ const SYNC_DEBOUNCE_MS = 5000;
 const QUEUE_ID_LIMIT = 1000;
 
 const syncTimeoutByServer = new Map<string, ReturnType<typeof setTimeout>>();
+// Distinguish explicit clears from ordinary debounced position writes. An
+// empty local queue by itself is not permission to clear a server's queue.
+const pendingClearServers = new Set<string>();
 
 /** A gate on top of the queue sync setting: while it says no, nothing is written to any server's play queue. */
 let serverWritesAllowed: () => boolean = () => true;
@@ -72,6 +75,7 @@ usePlayQueueSyncSettingsStore.subscribe(state => {
   if (state.enabled) return;
   for (const timeout of syncTimeoutByServer.values()) clearTimeout(timeout);
   syncTimeoutByServer.clear();
+  pendingClearServers.clear();
   clearAllQueuePushFailures();
   resumeIdleQueuePull();
 });
@@ -98,6 +102,7 @@ function queueRefsByServer(queue: QueueItemRef[]): Map<string, QueueItemRef[]> {
 }
 
 function cancelPendingQueueSync(serverId: string): void {
+  pendingClearServers.delete(serverId);
   const timeout = syncTimeoutByServer.get(serverId);
   if (!timeout) return;
   clearTimeout(timeout);
@@ -186,16 +191,31 @@ function scheduleQueueClearForServer(serverId: string): void {
   cancelPendingQueueSync(serverId);
   if (!canWriteQueue()) return;
   if (!isQueueServerReachable(serverId)) return;
+  pendingClearServers.add(serverId);
   const timeout = setTimeout(() => {
-    syncTimeoutByServer.delete(serverId);
-    if (!canWriteQueue()) return;
-    if (!isQueueServerReachable(serverId)) return;
-    void savePlayQueue([], undefined, undefined, serverId).then(
-      () => clearQueuePushFailed(serverId),
-      () => markQueuePushFailed(serverId),
-    );
+    void flushScheduledClear(serverId);
   }, SYNC_DEBOUNCE_MS);
   syncTimeoutByServer.set(serverId, timeout);
+}
+
+function flushScheduledClear(serverId: string): Promise<boolean> {
+  if (!pendingClearServers.has(serverId)) return Promise.resolve(true);
+  cancelPendingQueueSync(serverId);
+  if (!canWriteQueue()) return Promise.resolve(true);
+  if (!isQueueServerReachable(serverId)) {
+    markQueuePushFailed(serverId);
+    return Promise.resolve(false);
+  }
+  return savePlayQueue([], undefined, undefined, serverId).then(
+    () => {
+      clearQueuePushFailed(serverId);
+      return true;
+    },
+    () => {
+      markQueuePushFailed(serverId);
+      return false;
+    },
+  );
 }
 
 /** Debounced push during playback (track advance, resume) — does not suspend idle pull. */
@@ -241,8 +261,17 @@ export function flushQueueSyncToServer(
   currentTime: number,
 ): Promise<boolean> {
   const serverId = getPlaybackServerId();
-  cancelPendingQueueSync(serverId);
   if (!isPlayQueueSyncEnabled()) return Promise.resolve(true);
+  // A lifecycle flush must actually send explicit pending clears, rather
+  // than cancel their timer and mistake the empty local queue for a no-op.
+  if (queue.length === 0 && pendingClearServers.size > 0) {
+    return Promise.all([...pendingClearServers].map(flushScheduledClear))
+      .then(results => results.every(Boolean));
+  }
+  if (pendingClearServers.has(serverId) && !filterQueueRefsForPlaybackServer(queue).length) {
+    return flushScheduledClear(serverId);
+  }
+  cancelPendingQueueSync(serverId);
   if (!isPlaybackServerReachable()) {
     if (serverId && serverId !== NAVIDROME_PUBLIC_SHARE_SERVER_ID) {
       markQueuePushFailed(serverId);
@@ -260,9 +289,13 @@ export function flushQueueSyncToServer(
  * Does not mutate local player state.
  */
 export function flushPlayQueueForServer(serverProfileId: string): Promise<boolean> {
-  cancelPendingQueueSync(serverProfileId);
   if (!isPlayQueueSyncEnabled()) return Promise.resolve(true);
   if (!serverProfileId) return Promise.resolve(false);
+  if (pendingClearServers.has(serverProfileId)
+    && !filterQueueRefsForServerProfile(usePlayerStore.getState().queueItems, serverProfileId).length) {
+    return flushScheduledClear(serverProfileId);
+  }
+  cancelPendingQueueSync(serverProfileId);
   if (!isSubsonicServerReachable(serverProfileId)) {
     markQueuePushFailed(serverProfileId);
     return Promise.resolve(false);
@@ -359,5 +392,6 @@ export function _resetQueueSyncForTest(): void {
     clearTimeout(timeout);
   }
   syncTimeoutByServer.clear();
+  pendingClearServers.clear();
   lastQueueHeartbeatAtByServer.clear();
 }

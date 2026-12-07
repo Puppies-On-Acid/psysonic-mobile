@@ -441,3 +441,35 @@ describe('setQueueServerWriteGate', () => {
     expect(savePlayQueueMock).toHaveBeenCalledWith(['a', 'b'], 'a', 30000, 'srv-a');
   });
 });
+
+describe('explicit queue clears and lifecycle flushes', () => {
+  it('flushes every scheduled owner clear on close before the debounce elapses', async () => {
+    syncUserQueueClearToServers([ref('a1'), ref('b1', 'b.test')]);
+    expect(savePlayQueueMock).not.toHaveBeenCalled();
+    await expect(flushPlayQueuePosition()).resolves.toBe(true);
+    expect(savePlayQueueMock).toHaveBeenCalledTimes(2);
+    expect(savePlayQueueMock).toHaveBeenCalledWith([], undefined, undefined, 'srv-a');
+    expect(savePlayQueueMock).toHaveBeenCalledWith([], undefined, undefined, 'srv-b');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(savePlayQueueMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('flushes a scheduled clear when switching servers', async () => {
+    syncUserQueueClearToServers([ref('b1', 'b.test')]);
+    await expect(flushPlayQueueForServer('srv-b')).resolves.toBe(true);
+    expect(savePlayQueueMock).toHaveBeenCalledExactlyOnceWith([], undefined, undefined, 'srv-b');
+  });
+
+  it('does not infer a remote clear from an empty local queue alone', async () => {
+    await expect(flushPlayQueuePosition()).resolves.toBe(true);
+    await expect(flushPlayQueueForServer('srv-a')).resolves.toBe(true);
+    expect(savePlayQueueMock).not.toHaveBeenCalled();
+  });
+
+  it('cancels the pending clear on a newer nonempty queue edit', async () => {
+    syncUserQueueClearToServers([ref('a1')]);
+    syncUserQueueMutationToServer([], [ref('a2')], track('a2'), 0);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(savePlayQueueMock).toHaveBeenCalledExactlyOnceWith(['a2'], 'a2', 0, 'srv-a');
+  });
+});
