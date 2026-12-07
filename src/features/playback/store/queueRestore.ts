@@ -5,15 +5,12 @@ import { canonicalQueueServerKey } from '@/lib/server/serverIndexKey';
 import { resolveBatch } from './queueTrackResolver';
 
 /**
- * Full-queue restore (thin-state, decision B). The player store rehydrates the
- * whole thin `queueItems` ref list from localStorage on startup; this eagerly
- * resolves every ref into the resolver cache so the queue UI / playback paths
- * have real `Track` metadata. `resolveBatch` does the index batch
- * (`library_get_tracks_batch`, ≤100 refs/call) → `getSong` network fallback (P8)
- * internally, so the queue is never empty even with the index off (the P6
- * default — every ref still resolves via getSong).
+ * Restore the complete thin queue, but hydrate at most one metadata window.
+ * Resolving thousands of tracks into a 500-entry cache at boot discards most
+ * of that work. The current track and its neighbors take priority; the
+ * resolver bridge and visible-row consumers load other refs on demand.
  *
- * Clears the restore-pending sentinel (`queueItemsIndex`) once the eager resolve
+ * Clears the restore-pending sentinel (`queueItemsIndex`) once the window resolve
  * is dispatched so it runs at most once; `queueItems` stays canonical. Legacy
  * pre-thin-state blobs that only carried `queueRefs` were normalised into
  * `queueItems` by the store's persist `merge`, so this reads `queueItems` only.
@@ -48,12 +45,15 @@ export async function hydrateQueueFromIndex(): Promise<void> {
 
   if (refs.length === 0) return;
 
-  // Eager resolve of the whole queue into the resolver cache (best-effort —
-  // index batch when ready, else getSong window fallback so the queue plays
-  // even with the index off). Failures leave refs as placeholders until a row
-  // scrolls into view and the resolver bridge fetches them.
+  // Keep the full ordered ref list; only the metadata working set is bounded.
+  // For small queues retain the existing eager behavior. A large restored
+  // queue is resolved around its actual playing index, not the first page.
+  const index = Math.max(0, Math.min(player.queueIndex, refs.length - 1));
+  const windowSize = 251;
+  const start = refs.length <= windowSize ? 0 : Math.max(0, index - 50);
+  const end = Math.min(refs.length, start + windowSize);
   try {
-    await resolveBatch(refs);
+    await resolveBatch(refs.slice(start, end));
   } catch {
     /* best-effort */
   }
