@@ -75,6 +75,7 @@ interface LocalPlaybackState {
   upsertEntry: (entry: Omit<LocalPlaybackEntry, 'cachedAt'> & { cachedAt?: number }) => void;
   touchPlayed: (trackId: string, serverIndexKey: string) => void;
   removeEntry: (trackId: string, serverIndexKey: string, reason?: string) => void;
+  removeEntries: (entries: Pick<LocalPlaybackEntry, 'trackId' | 'serverIndexKey'>[], reason?: string) => void;
   removePinSource: (
     trackId: string,
     serverIndexKey: string,
@@ -224,14 +225,20 @@ export const useLocalPlaybackStore = create<LocalPlaybackState>()(
       },
 
       removeEntry: (trackId, serverIndexKey, reason = 'explicit-remove') => {
-        const key = localPlaybackEntryKey(serverIndexKey, trackId);
+        get().removeEntries([{ trackId, serverIndexKey }], reason);
+      },
+
+      removeEntries: (entries, reason = 'explicit-remove') => {
+        if (!entries.length) return;
         set(s => {
           const next = { ...s.entries };
-          delete next[key];
+          for (const entry of entries) delete next[localPlaybackEntryKey(entry.serverIndexKey, entry.trackId)];
           return { entries: next };
         });
-        localPlaybackFrontendDebug({ event: 'index-remove', trackId, serverIndexKey, reason });
-        emitAnalysisStorageChanged({ trackId, serverIndexKey, reason: 'local-playback-delete' });
+        for (const { trackId, serverIndexKey } of entries) {
+          localPlaybackFrontendDebug({ event: 'index-remove', trackId, serverIndexKey, reason });
+          emitAnalysisStorageChanged({ trackId, serverIndexKey, reason: 'local-playback-delete' });
+        }
       },
 
       removePinSource: async (

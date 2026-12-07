@@ -1,7 +1,9 @@
 import { libraryUpsertSongsFromApi } from '@/lib/api/library';
+import { frontendDebugLog } from '@/lib/api/debugLog';
 import { librarySqlServerId } from '@/lib/api/coverCache';
 import type { SubsonicSong } from '@/lib/api/subsonicTypes';
 import { useAuthStore } from '@/store/authStore';
+import { IS_MOBILE_SHELL } from '@/lib/util/platform';
 import {
   localPlaybackPinSources,
   useLocalPlaybackStore,
@@ -9,7 +11,7 @@ import {
   type PinSource,
 } from '@/store/localPlaybackStore';
 import { getMediaDir } from '@/lib/media/mediaDir';
-import { discoverLibraryTierOnDisk, pruneOrphanLibraryTierFiles } from '@/lib/api/syncfs';
+import { discoverLibraryTierOnDisk, probeMediaFiles, pruneOrphanLibraryTierFiles } from '@/lib/api/syncfs';
 import { resolveIndexKey, serverIndexKeyForProfile } from '@/lib/server/serverIndexKey';
 import {
   findLocalPlaybackEntry,
@@ -94,7 +96,7 @@ async function upsertFromProbe(
 async function discoverLibraryTierHits(
   serverId: string,
   candidateTrackIds: string[],
-): Promise<LibraryTierDiskHit[]> {
+): Promise<LibraryTierDiskHit[] | null> {
   const serverIndexKey = serverIndexKeyForServerId(serverId);
   const libraryServerId = librarySqlServerId(serverId);
   try {
@@ -105,7 +107,10 @@ async function discoverLibraryTierHits(
       mediaDir: getMediaDir(),
     });
   } catch {
-    return [];
+    // A failed scan is not evidence that the library is empty. Never prune
+    // downloads or remove their index rows using a failed scan.
+    frontendDebugLog('offline-reconcile', 'disk discovery failed; preserving library');
+    return null;
   }
 }
 
@@ -117,12 +122,18 @@ async function importLibraryTierFromDisk(
   hits: LibraryTierDiskHit[];
   imported: number;
   hitByTrackId: Map<string, LibraryTierDiskHit>;
-}> {
+} | null> {
   const serverIndexKey = serverIndexKeyForServerId(serverId);
   const hits = await discoverLibraryTierHits(serverId, candidateTrackIds);
+  if (hits === null) return null;
   const hitByTrackId = new Map(hits.map(hit => [hit.trackId, hit]));
   let imported = 0;
+  let sliceStarted = performance.now();
   for (const hit of hits) {
+    if (IS_MOBILE_SHELL && performance.now() - sliceStarted >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      sliceStarted = performance.now();
+    }
     if (!shouldContinue()) break;
     const existing = findLocalPlaybackEntry(hit.trackId, serverId);
     if (
@@ -153,6 +164,22 @@ async function importLibraryTierFromDisk(
   return { hits, imported, hitByTrackId };
 }
 
+/** A metadata discovery miss is not necessarily a missing file (e.g. an
+ * incomplete catalog). Probe known paths before dropping their index rows.
+ * A failed/malformed probe aborts destructive cleanup. */
+async function probeKnownMissingEntries(entries: LocalPlaybackEntry[]): Promise<Set<string> | null> {
+  const retainedPaths = new Set<string>();
+  for (let i = 0; i < entries.length; i += 200) {
+    const paths = entries.slice(i, i + 200).map(entry => entry.localPath);
+    try {
+      const exists = await probeMediaFiles({ localPaths: paths });
+      if (exists.length !== paths.length || exists.some(value => typeof value !== 'boolean')) return null;
+      paths.forEach((path, index) => { if (exists[index]) retainedPaths.add(path); });
+    } catch { return null; }
+  }
+  return retainedPaths;
+}
+
 /**
  * Bidirectional library-tier reconcile for one server scope:
  * - index row without bytes at canonical path → drop index row
@@ -178,21 +205,30 @@ async function reconcileLibraryTierForServerUnchecked(
 
   const candidates = collectCandidateTrackIds(serverId);
   const diskImport = await importLibraryTierFromDisk(serverId, candidates, shouldContinue);
+  if (!diskImport) return { syncedFromDisk, removedStaleIndex, orphansRemoved: 0 };
   syncedFromDisk += diskImport.imported;
   for (const hit of diskImport.hits) {
     keepPaths.add(hit.path);
   }
 
-  for (const entry of libraryEntriesForServer(serverId)) {
+  const missing = libraryEntriesForServer(serverId).filter(entry => !diskImport.hitByTrackId.has(entry.trackId));
+  const retainedPaths = await probeKnownMissingEntries(missing);
+  if (retainedPaths === null || !shouldContinue()) return { syncedFromDisk, removedStaleIndex, orphansRemoved: 0 };
+  for (const path of retainedPaths) keepPaths.add(path);
+  const stale = missing.filter(entry => !retainedPaths.has(entry.localPath));
+  // The server maintenance lease prevents downloads/deletes racing the disk scan.
+  // Re-check object identity before deleting an index entry changed elsewhere.
+  for (let i = 0; i < stale.length; i += 200) {
     if (!shouldContinue()) break;
-    const hit = diskImport.hitByTrackId.get(entry.trackId);
-    if (hit) {
-      keepPaths.add(hit.path);
-      continue;
-    }
-    lp.removeEntry(entry.trackId, entry.serverIndexKey, 'reconcile-missing-bytes');
-    removedStaleIndex += 1;
+    const batch = stale.slice(i, i + 200).filter(entry =>
+      useLocalPlaybackStore.getState().getEntry(entry.trackId, entry.serverIndexKey) === entry,
+    );
+    lp.removeEntries(batch, 'reconcile-missing-bytes');
+    removedStaleIndex += batch.length;
+    if (IS_MOBILE_SHELL && i + 200 < stale.length) await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
+  // If the catalog was incomplete, defer orphan pruning until a later scan.
+  if (retainedPaths.size) return { syncedFromDisk, removedStaleIndex, orphansRemoved: 0 };
 
   let orphansRemoved: number;
   try {
@@ -238,6 +274,11 @@ async function reconcileLibraryTierForAlbumUnchecked(
 
   const candidates = collectCandidateTrackIds(serverId, songs.map(song => song.id));
   const diskImport = await importLibraryTierFromDisk(serverId, candidates);
+  if (!diskImport) return { syncedFromDisk, removedStaleIndex, orphansRemoved: 0 };
+  const missing = libraryEntriesForServer(serverId).filter(entry => !diskImport.hitByTrackId.has(entry.trackId));
+  const retainedPaths = await probeKnownMissingEntries(missing);
+  if (retainedPaths === null) return { syncedFromDisk, removedStaleIndex, orphansRemoved: 0 };
+  for (const path of retainedPaths) keepPaths.add(path);
 
   for (const song of songs) {
     const hit = diskImport.hitByTrackId.get(song.id);
@@ -269,7 +310,7 @@ async function reconcileLibraryTierForAlbumUnchecked(
       }
       continue;
     }
-    if (existing) {
+    if (existing && !retainedPaths.has(existing.localPath)) {
       lp.removeEntry(song.id, existing.serverIndexKey, 'reconcile-album-missing-bytes');
       removedStaleIndex += 1;
     }
@@ -278,6 +319,7 @@ async function reconcileLibraryTierForAlbumUnchecked(
   for (const hit of diskImport.hits) {
     keepPaths.add(hit.path);
   }
+  if (retainedPaths.size) return { syncedFromDisk, removedStaleIndex, orphansRemoved: 0 };
 
   let orphansRemoved: number;
   try {
