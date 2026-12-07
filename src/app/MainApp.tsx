@@ -156,7 +156,7 @@ export default function MainApp() {
           await timedStartupPhase('queue-reconcile', reconcileStartupPlayQueues);
         }
       } finally {
-        markStartupQueueSettled();
+        if (shouldReconcileStartupQueue) markStartupQueueSettled();
       }
     })();
   }, [activeServerId, serverIdsKey, masterEnabled, migrationReady]);

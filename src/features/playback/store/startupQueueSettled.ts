@@ -5,10 +5,16 @@
  * (Android Auto's car player hands its queue over, `androidAutoSnapshot.ts`).
  */
 let settle: () => void = () => {};
+let settled = false;
 export const startupQueueSettled = new Promise<void>(resolve => {
   settle = resolve;
 });
 
 export function markStartupQueueSettled(): void {
+  settled = true;
   settle();
+}
+
+export function isStartupQueueSettled(): boolean {
+  return settled;
 }

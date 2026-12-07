@@ -1,10 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
 import { usePlayerStore } from '@/features/playback/store/playerStore';
 import { useIdlePlayQueuePull } from './useIdlePlayQueuePull';
 
 const pullMocks = vi.hoisted(() => ({
   applyServerPlayQueue: vi.fn(async () => 'applied' as const),
+  settled: true,
+  resolveStartup: () => {},
+}));
+vi.mock('@/features/playback/store/startupQueueSettled', () => ({
+  isStartupQueueSettled: () => pullMocks.settled,
+  startupQueueSettled: new Promise<void>(resolve => {
+    pullMocks.resolveStartup = resolve;
+  }),
 }));
 vi.mock('@/features/playback/store/applyServerPlayQueue', () => ({
   applyServerPlayQueue: pullMocks.applyServerPlayQueue,
@@ -19,6 +27,7 @@ vi.mock('@/features/orbit', async () => {
 
 beforeEach(() => {
   pullMocks.applyServerPlayQueue.mockClear();
+  pullMocks.settled = true;
   usePlayerStore.setState({
     isPlaying: false,
     queueItems: [{ serverId: 'srv-1', trackId: 't1' }],
@@ -54,4 +63,16 @@ describe('useIdlePlayQueuePull (touch shell)', () => {
     expect(pullMocks.applyServerPlayQueue).not.toHaveBeenCalled();
     unmount();
   });
+});
+
+it('waits for startup reconciliation before pulling the server position', async () => {
+  pullMocks.settled = false;
+  const { unmount } = renderHook(() => useIdlePlayQueuePull('connected'));
+  expect(pullMocks.applyServerPlayQueue).not.toHaveBeenCalled();
+  pullMocks.settled = true;
+  pullMocks.resolveStartup();
+  await waitFor(() => expect(pullMocks.applyServerPlayQueue).toHaveBeenCalledExactlyOnceWith(
+    'srv-1', { mode: 'idle', preferServerPosition: true },
+  ));
+  unmount();
 });
