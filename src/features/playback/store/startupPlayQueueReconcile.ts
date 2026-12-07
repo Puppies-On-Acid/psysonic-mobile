@@ -11,6 +11,7 @@ import { usePlayerStore } from '@/features/playback/store/playerStore';
 import { isPlayQueueSyncEnabled } from '@/features/playback/store/playQueueSyncSettingsStore';
 import { filterQueueRefsForServerProfile } from '@/features/playback/utils/playback/trackServerScope';
 import { sameQueueTrack } from '@/features/playback/utils/playback/queueIdentity';
+import { getIdlePullGeneration, isIdleQueuePullSuspended, isQueuePushFailed } from '@/features/playback/store/queuePlaybackIdle';
 
 type StructuralQueue = {
   trackIds: string[];
@@ -86,10 +87,11 @@ function localSnapshotStillCurrent(snapshot: LocalQueueSnapshot): boolean {
  * ignored because local playback position is not persisted in the queue blob.
  */
 export async function reconcileStartupPlayQueues(): Promise<StartupQueueReconcileResult> {
-  if (!isPlayQueueSyncEnabled()) return 'kept-local';
+  if (!isPlayQueueSyncEnabled() || isIdleQueuePullSuspended()) return 'kept-local';
+  const generation = getIdlePullGeneration();
 
   const selectedServerIds = [...new Set(useAuthStore.getState().libraryBrowseServerIds.filter(Boolean))];
-  if (selectedServerIds.length === 0) return 'kept-local';
+  if (selectedServerIds.length === 0 || selectedServerIds.some(isQueuePushFailed)) return 'kept-local';
 
   const snapshot = takeLocalSnapshot();
   if (snapshot.currentRadioId) return 'kept-local';
@@ -104,7 +106,8 @@ export async function reconcileStartupPlayQueues(): Promise<StartupQueueReconcil
     queue: await fetchPlayQueueForServer(serverId),
   })));
   // The user can disable sync while a remote queue request is in flight.
-  if (!isPlayQueueSyncEnabled()) return 'kept-local';
+  if (!isPlayQueueSyncEnabled() || isIdleQueuePullSuspended()
+    || generation !== getIdlePullGeneration() || selectedServerIds.some(isQueuePushFailed)) return 'kept-local';
   if (settled.some(result => result.status === 'rejected')) return 'kept-local';
   if (!localSnapshotStillCurrent(snapshot)) return 'kept-local';
 
