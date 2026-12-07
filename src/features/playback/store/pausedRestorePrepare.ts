@@ -73,12 +73,15 @@ export function preparePausedRestoreOnStartup(
     if (getPlayGeneration() !== generation) return;
     if (usePlayerStore.getState().isPlaying) return;
 
-    const queue = getQueueTracksView(queueItems, [trackForEngine]);
+    // Engine binding reads only the immediate ReplayGain neighbors. Avoid
+    // materializing an entire large queue of display tracks/placeholders.
+    const start = Math.max(0, queueIndex - 1);
+    const queue = getQueueTracksView(queueItems.slice(start, queueIndex + 2));
     engineLoadTrackAtPosition({
       generation,
       track: trackForEngine,
       queue,
-      queueIndex,
+      queueIndex: queueIndex - start,
       atSeconds,
       wantPlaying: false,
     });

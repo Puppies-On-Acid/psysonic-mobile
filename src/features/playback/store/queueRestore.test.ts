@@ -136,3 +136,30 @@ describe('hydrateQueueFromIndex', () => {
     expect(usePlayerStore.getState().queueItems.map(r => r.trackId)).toEqual(['t1']);
   });
 });
+
+describe('large restored queues', () => {
+  it.each([5500, 50000])('keeps all %i refs but resolves only the current metadata window', async count => {
+    useLibraryIndexStore.setState({ masterEnabled: true });
+    _resetQueueResolverForTest();
+    seedStore();
+    ready();
+    const requested = new Set<string>();
+    onInvoke('library_get_tracks_batch', args => {
+      const refs = (args as { refs: TrackRefDto[] }).refs;
+      refs.forEach(r => requested.add(r.trackId));
+      return refs.map(r => ({
+        serverId: r.serverId, id: r.trackId, title: r.trackId, album: 'A',
+        durationSec: 1, syncedAt: 0, rawJson: {},
+      }));
+    });
+    const items = Array.from({ length: count }, (_, i) => ({ serverId: 's1', trackId: `t${i}` }));
+    const index = Math.floor(count / 2);
+    seedStore({ queueItems: items, queueIndex: index, queueItemsIndex: index });
+    await hydrateQueueFromIndex();
+    expect(usePlayerStore.getState().queueItems).toEqual(items);
+    expect(usePlayerStore.getState().queueItemsIndex).toBeUndefined();
+    expect(requested.size).toBeLessThanOrEqual(251);
+    expect(getCachedTrack(items[index])?.id).toBe(items[index].trackId);
+    expect(getCachedTrack(items[0])).toBeUndefined();
+  });
+});
