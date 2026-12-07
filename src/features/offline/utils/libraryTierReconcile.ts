@@ -12,9 +12,8 @@ import { getMediaDir } from '@/lib/media/mediaDir';
 import { discoverLibraryTierOnDisk, pruneOrphanLibraryTierFiles } from '@/lib/api/syncfs';
 import { resolveIndexKey, serverIndexKeyForProfile } from '@/lib/server/serverIndexKey';
 import {
-  entryBelongsToServer,
   findLocalPlaybackEntry,
-  indexKeyBelongsToServer,
+  serverIndexKeySet,
 } from '@/store/localPlaybackResolve';
 import type { LibraryTierDiskHit } from '@/generated/bindings';
 import {
@@ -46,19 +45,21 @@ function serverIndexKeyForServerId(serverId: string): string {
 function collectCandidateTrackIds(serverId: string, extraTrackIds: string[] = []): string[] {
   const lp = useLocalPlaybackStore.getState();
   const ids = new Set(extraTrackIds);
+  const keys = serverIndexKeySet(serverId);
   for (const entry of libraryEntriesForServer(serverId)) {
     ids.add(entry.trackId);
   }
   for (const group of lp.listPinnedGroups()) {
-    if (!indexKeyBelongsToServer(group.serverIndexKey, serverId)) continue;
+    if (!keys.has(group.serverIndexKey)) continue;
     for (const trackId of group.trackIds) ids.add(trackId);
   }
   return [...ids];
 }
 
 function libraryEntriesForServer(serverId: string): LocalPlaybackEntry[] {
+  const keys = serverIndexKeySet(serverId);
   return Object.values(useLocalPlaybackStore.getState().entries).filter(
-    e => e.tier === 'library' && entryBelongsToServer(e, serverId),
+    e => e.tier === 'library' && keys.has(e.serverIndexKey),
   );
 }
 
