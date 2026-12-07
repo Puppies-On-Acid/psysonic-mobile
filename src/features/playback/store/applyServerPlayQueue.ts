@@ -27,6 +27,7 @@ import { sameQueueItemRef, sameQueueTrack } from '@/features/playback/utils/play
 import { withQueueSource } from '@/features/playback/store/pendingQueueSource';
 import { isPlayQueueSyncEnabled } from '@/features/playback/store/playQueueSyncSettingsStore';
 import { isPotentiallyTruncatedRemoteQueue } from './queueSyncProjection';
+import { pendingQueueClearToken } from './queueClearIntent';
 
 export type ApplyPlayQueueMode = 'startup' | 'idle' | 'manual';
 
@@ -308,6 +309,7 @@ export async function applyServerPlayQueue(
   if (!isPlayQueueSyncEnabled()) return 'noop';
   const profileId = resolveServerProfileId(serverId);
   if (!profileId) return 'error';
+  if (pendingQueueClearToken(profileId)) return 'noop';
 
   const local = usePlayerStore.getState();
   if (options.mode !== 'startup' && isActivePublicShareQueue(local.queueServerId, local.queueItems)) {
@@ -326,7 +328,7 @@ export async function applyServerPlayQueue(
       ? { ...fetched, position: Math.round(Math.max(0, fresher.seconds) * 1000) }
       : fetched;
     // This request may have started before sync was disabled on this device.
-    if (!isPlayQueueSyncEnabled()) return 'noop';
+    if (!isPlayQueueSyncEnabled() || pendingQueueClearToken(profileId)) return 'noop';
     if (q.songs.length === 0) return 'empty';
 
     const localAfterFetch = usePlayerStore.getState();

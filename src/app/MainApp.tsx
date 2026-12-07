@@ -35,6 +35,7 @@ import { bootstrapAllIndexedServers } from '@/lib/library/librarySession';
 import { hydrateQueueFromIndex } from '@/features/playback/store/queueRestore';
 import { reconcileStartupPlayQueues } from '@/features/playback/store/startupPlayQueueReconcile';
 import { markStartupQueueSettled } from '@/features/playback/store/startupQueueSettled';
+import { retryPendingQueueClears } from '@/features/playback/store/queueSync';
 import { useLibraryAnalysisBackfill } from '@/lib/library/hooks/useLibraryAnalysisBackfill';
 import { useCoverArtPrefetch } from '../cover/useCoverArtPrefetch';
 import { useLibraryCoverBackfill } from '@/cover/useLibraryCoverBackfill';
@@ -153,6 +154,8 @@ export default function MainApp() {
         await timedStartupPhase('indexed-server-bootstrap', bootstrapAllIndexedServers);
         await timedStartupPhase('queue-hydrate', hydrateQueueFromIndex);
         if (shouldReconcileStartupQueue) {
+          // Pending clear intents fence remote reads until acknowledged.
+          void retryPendingQueueClears();
           await timedStartupPhase('queue-reconcile', reconcileStartupPlayQueues);
         }
       } finally {
