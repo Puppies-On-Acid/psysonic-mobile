@@ -68,3 +68,18 @@ export function normalizeNavidromeExternalId(serverIdOrKey: string, id: string):
 export function normalizeNavidromeExternalArtworkId(serverIdOrKey: string, id: string): string {
   return readyStatus(serverIdOrKey) === 'ready' ? canonicalNavidromeArtworkId(id) : id;
 }
+
+/**
+ * Response-scoped normalization for synchronous bulk ingress. Lazily resolve
+ * the owner and migration checkpoint once, not once per nested entity ID.
+ * Do not retain this object across an await or reuse it for another payload:
+ * migration readiness and owner mapping can change between requests.
+ */
+export function createNavidromeExternalIdNormalizer(serverIdOrKey: string) {
+  let status: ReturnType<typeof readyStatus> | undefined;
+  const ready = () => (status ??= readyStatus(serverIdOrKey)) === 'ready';
+  return {
+    id: (id: string) => ready() ? canonicalNavidromeId(id) : id,
+    artworkId: (id: string) => ready() ? canonicalNavidromeArtworkId(id) : id,
+  };
+}
