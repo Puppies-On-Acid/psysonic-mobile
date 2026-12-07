@@ -119,6 +119,25 @@ function snapshotTrack(track: Track, covers: Map<string, string>, serverKey?: st
   };
 }
 
+/** Yield a real event-loop turn during bulk snapshot track conversion. The
+ * snapshot remains complete and ordered; do not cap downloaded playlists. */
+async function snapshotTracks(
+  tracks: Track[],
+  covers: Map<string, string>,
+  serverKey?: string,
+): Promise<CarSnapshotTrack[]> {
+  const result: CarSnapshotTrack[] = [];
+  let sliceStartedAt = performance.now();
+  for (const track of tracks) {
+    result.push(snapshotTrack(track, covers, serverKey));
+    if (performance.now() - sliceStartedAt >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      sliceStartedAt = performance.now();
+    }
+  }
+  return result;
+}
+
 /** Album covers the lists carry, by album id, for the car player's now-playing screen. */
 function coversFromLists(lists: Record<string, CarListPayload>): Map<string, string> {
   const covers = new Map<string, string>();
@@ -191,20 +210,20 @@ export async function buildCarSnapshot(): Promise<CarSnapshot> {
   const covers = coversFromLists(snapshot.lists);
   for (const node of Object.keys(snapshot.lists)) {
     const tracks = carPlayShownTracks(node);
-    if (tracks?.length) snapshot.plays[node] = tracks.map(track => snapshotTrack(track, covers));
+    if (tracks?.length) snapshot.plays[node] = await snapshotTracks(tracks, covers);
   }
   for (const node of playRows) {
     const kind = kindOf(node);
     const [first] = partsOf(node);
     if ((kind === 'random' || kind === 'luckymix') && !snapshot.plays.random) {
       const mix = await carPlayRandomMixTracks().catch(() => []);
-      snapshot.plays.random = mix.map(track => snapshotTrack(track, covers));
+      snapshot.plays.random = await snapshotTracks(mix, covers);
     } else if (kind === 'favplay' && !snapshot.plays.favorites) {
       const favorites = await carPlayFavoriteTracks().catch(() => []);
-      snapshot.plays.favorites = favorites.map(track => snapshotTrack(track, covers));
+      snapshot.plays.favorites = await snapshotTracks(favorites, covers);
     } else if (kind === 'offline') {
       const offline = await carPlayOfflineTracks(Number(first)).catch(() => null);
-      if (offline) snapshot.plays[node] = offline.tracks.map(track => snapshotTrack(track, covers, offline.serverKey));
+      if (offline) snapshot.plays[node] = await snapshotTracks(offline.tracks, covers, offline.serverKey);
     } else if (kind === 'radio') {
       const station = carPlayShownStation(Number(first));
       if (station?.streamUrl) snapshot.stations[first] = { name: station.name, url: station.streamUrl, image: '' };
