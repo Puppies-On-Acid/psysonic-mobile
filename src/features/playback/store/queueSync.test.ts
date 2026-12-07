@@ -262,9 +262,13 @@ describe('pushQueueOnPlaybackStart', () => {
     syncUserQueueMutationToServer([], queue, track('a'), 30);
     expect(hasPendingQueueSync()).toBe(true);
     pushQueueOnPlaybackStart(queue, track('a'), 42);
-    expect(hasPendingQueueSync()).toBe(false);
+    // The debounce is gone, but the immediate write is now tracked until
+    // acknowledgment so background pulls cannot race an in-flight save.
+    expect(savePlayQueueMock).toHaveBeenCalledExactlyOnceWith(['a', 'b'], 'a', 42000, 'srv-a');
+    expect(hasPendingQueueSync()).toBe(true);
     await vi.runAllTimersAsync();
-    expect(savePlayQueueMock).toHaveBeenCalledWith(['a', 'b'], 'a', 42000, 'srv-a');
+    expect(hasPendingQueueSync()).toBe(false);
+    expect(savePlayQueueMock).toHaveBeenCalledExactlyOnceWith(['a', 'b'], 'a', 42000, 'srv-a');
     expect(isIdleQueuePullSuspended()).toBe(false);
   });
 
