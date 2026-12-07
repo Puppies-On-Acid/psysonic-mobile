@@ -26,6 +26,7 @@ import { clearQueueHandoffPending } from '@/features/playback/store/queueSyncUiS
 import { sameQueueItemRef, sameQueueTrack } from '@/features/playback/utils/playback/queueIdentity';
 import { withQueueSource } from '@/features/playback/store/pendingQueueSource';
 import { isPlayQueueSyncEnabled } from '@/features/playback/store/playQueueSyncSettingsStore';
+import { isPotentiallyTruncatedRemoteQueue } from './queueSyncProjection';
 
 export type ApplyPlayQueueMode = 'startup' | 'idle' | 'manual';
 
@@ -334,6 +335,15 @@ export async function applyServerPlayQueue(
       && isActivePublicShareQueue(localAfterFetch.queueServerId, localAfterFetch.queueItems)
     ) {
       return 'noop';
+    }
+
+    // A remote capped queue must not silently discard or reorder local surplus.
+    // Count per owner even for mixed queues. Explicit manual pulls remain allowed.
+    if (options.mode !== 'manual') {
+      const ownerCount = localAfterFetch.queueItems.reduce(
+        (count, ref) => count + Number(profileIdFromQueueRef(ref) === profileId), 0,
+      );
+      if (isPotentiallyTruncatedRemoteQueue(ownerCount, q.songs.length)) return 'noop';
     }
 
     const preferServerPosition = options.preferServerPosition ?? options.mode !== 'startup';
