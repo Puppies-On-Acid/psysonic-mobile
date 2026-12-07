@@ -11,6 +11,7 @@ import { usePlayerStore } from '@/features/playback/store/playerStore';
 import { isPlayQueueSyncEnabled } from '@/features/playback/store/playQueueSyncSettingsStore';
 import { filterQueueRefsForServerProfile } from '@/features/playback/utils/playback/trackServerScope';
 import { sameQueueTrack } from '@/features/playback/utils/playback/queueIdentity';
+import { isPotentiallyTruncatedRemoteQueue } from './queueSyncProjection';
 import { getIdlePullGeneration, isIdleQueuePullSuspended, isQueuePushFailed } from '@/features/playback/store/queuePlaybackIdle';
 
 type StructuralQueue = {
@@ -118,6 +119,8 @@ export async function reconcileStartupPlayQueues(): Promise<StartupQueueReconcil
     const remote = remoteProjection(result.value.queue);
     if (!remote) return 'kept-local';
     const local = localProjection(snapshot, result.value.serverId);
+    // A capped projection may be our own last upload, not a remote edit.
+    if (isPotentiallyTruncatedRemoteQueue(local.trackIds.length, remote.trackIds.length)) return 'kept-local';
     if (!structuralQueueEqual(local, remote)) changed.push(result.value);
   }
 

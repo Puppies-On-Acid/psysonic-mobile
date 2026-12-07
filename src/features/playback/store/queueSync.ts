@@ -1,5 +1,6 @@
 import { NAVIDROME_PUBLIC_SHARE_SERVER_ID } from '@/lib/share/navidromePublicSharePlayback';
 import { savePlayQueue } from '@/lib/api/subsonicPlayQueue';
+import { buildQueueSyncProjection } from './queueSyncProjection';
 import type { QueueItemRef, Track } from '@/lib/media/trackTypes';
 import { isSubsonicServerReachable } from '@/lib/network/subsonicNetworkGuard';
 import {
@@ -47,7 +48,7 @@ import {
  */
 
 const SYNC_DEBOUNCE_MS = 5000;
-const QUEUE_ID_LIMIT = 1000;
+
 
 const syncTimeoutByServer = new Map<string, ReturnType<typeof setTimeout>>();
 // Distinguish explicit clears from ordinary debounced position writes. An
@@ -118,10 +119,12 @@ function pushRefsForServer(
 ): Promise<boolean> {
   if (!canWriteQueue()) return Promise.resolve(true);
   if (!serverId || refs.length === 0) return Promise.resolve(true);
-  const ids = refs.slice(0, QUEUE_ID_LIMIT).map(r => r.trackId);
   const ownsCurrentTrack = currentTrack != null && playbackProfileIdForTrack(currentTrack) === serverId;
-  const currentId = ownsCurrentTrack ? currentTrack.id : ids[0];
-  const pos = ownsCurrentTrack ? Math.floor(currentTime * 1000) : 0;
+  const desiredCurrentId = ownsCurrentTrack ? currentTrack.id : null;
+  const ids = buildQueueSyncProjection(refs.map(r => r.trackId), desiredCurrentId);
+  const currentIncluded = desiredCurrentId !== null && ids.includes(desiredCurrentId);
+  const currentId = currentIncluded ? desiredCurrentId : ids[0];
+  const pos = currentIncluded ? Math.floor(currentTime * 1000) : 0;
   return savePlayQueue(ids, currentId, pos, serverId).then(
     () => {
       // Server accepted the queue: local and server agree, so any prior failed
