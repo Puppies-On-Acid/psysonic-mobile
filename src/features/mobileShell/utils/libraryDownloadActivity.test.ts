@@ -135,7 +135,7 @@ describe('Android all-offline-download activity', () => {
     useOfflineJobStore.setState({ bulkProgress: { group: { done: 1, total: 2 } } });
     expect(calls).toHaveLength(2);
     stop();
-    expect(calls.at(-1)).toEqual([false, 'p1']);
+    expect(calls[calls.length - 1]).toEqual([false, 'p1']);
     vi.advanceTimersByTime(20_000);
     expect(calls).toHaveLength(3);
   });
