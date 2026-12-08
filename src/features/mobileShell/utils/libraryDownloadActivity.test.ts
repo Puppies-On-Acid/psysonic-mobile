@@ -85,7 +85,7 @@ describe('Android all-offline-download activity', () => {
     } });
   });
 
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => { vi.useRealTimers(); });
 
   const watchAll = () => watchLibraryDownloadActivity((active, names) => {
     calls.push([active, names]);
