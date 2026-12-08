@@ -24,6 +24,23 @@ import { IS_MOBILE_SHELL } from '@/lib/util/platform';
 // to that key next succeeds (queue shrank back under the quota).
 const quotaWarned = new Set<string>();
 
+function writeSafeStorageValue(name: string, value: string): boolean {
+  try {
+    largeAwareStorage.setItem(name, value);
+    quotaWarned.delete(name);
+    return true;
+  } catch (e) {
+    if (import.meta.env.DEV && !quotaWarned.has(name)) {
+      quotaWarned.add(name);
+      console.warn(
+        `[psysonic] persist write skipped for "${name}" (storage quota?) — further skips silenced until it fits`,
+        e,
+      );
+    }
+    return false;
+  }
+}
+
 // `largeAwareStorage` is plain localStorage except for the download index,
 // which lives in IndexedDB once `preloadLargeStorage()` has run (see there).
 const safeLocalStorage: StateStorage = {
@@ -34,20 +51,7 @@ const safeLocalStorage: StateStorage = {
       return null;
     }
   },
-  setItem: (name, value) => {
-    try {
-      largeAwareStorage.setItem(name, value);
-      quotaWarned.delete(name);
-    } catch (e) {
-      if (import.meta.env.DEV && !quotaWarned.has(name)) {
-        quotaWarned.add(name);
-        console.warn(
-          `[psysonic] persist write skipped for "${name}" (storage quota?) — further skips silenced until it fits`,
-          e,
-        );
-      }
-    }
-  },
+  setItem: (name, value) => { writeSafeStorageValue(name, value); },
   removeItem: (name) => {
     try {
       largeAwareStorage.removeItem(name);
@@ -106,3 +110,43 @@ export const createOfflineIndexPersistStorage = <S>() => (
     ? createDeferredPersistStorage(createNavidromeCanonicalMigrationAwareJSONStorage<S>())
     : createNavidromeCanonicalMigrationAwareJSONStorage<S>()
 );
+
+/** For a shallow, immutable persisted slice: skip JSON serialization entirely
+ * when only nonpersisted fields changed. Actual queue mutations are still
+ * written synchronously; failures are never cached as successful writes.
+ * Read/clear/blocked-write paths invalidate the comparison baseline. */
+export function createDedupedSafeJSONStorage<S extends object>(
+  isWriteAllowed: () => boolean,
+): PersistStorage<S> {
+  type Value = Parameters<PersistStorage<S>['setItem']>[1];
+  const lastWritten = new Map<string, Value>();
+  const base = createSafeJSONStorage<S>()!;
+  const shallowEqual = (a: S, b: S): boolean => {
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length
+      && keys.every(key => Object.prototype.hasOwnProperty.call(right, key)
+        && Object.is(left[key], right[key]));
+  };
+  return {
+    getItem(name) {
+      lastWritten.delete(name);
+      return base.getItem(name);
+    },
+    setItem(name, value) {
+      if (!isWriteAllowed()) {
+        lastWritten.delete(name);
+        return;
+      }
+      const previous = lastWritten.get(name);
+      if (previous && previous.version === value.version && shallowEqual(previous.state, value.state)) return;
+      if (writeSafeStorageValue(name, JSON.stringify(value))) lastWritten.set(name, value);
+      else lastWritten.delete(name);
+    },
+    removeItem(name) {
+      lastWritten.delete(name);
+      if (isWriteAllowed()) return base.removeItem(name);
+    },
+  };
+}

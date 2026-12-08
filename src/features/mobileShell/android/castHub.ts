@@ -199,13 +199,16 @@ export function startCastHub() {
     localStorage.setItem(idKey, id);
     // Same server keys as this phone, so the hub only offers the receiver to devices
     // that use the same music server and account.
-    ws.onopen = () => void Promise.all([currentServerKeys().catch(() => [] as string[]), castIdOf(castDeviceId)])
-      .then(([server, castId]) => {
-        if (peers.get(route) !== ws) return;
-        console.info(`[cast] announcing ${name} to the hub, castId ${castId ?? 'none'}`);
-        send(route, { t: 'hello', v: 1, deviceId: id, kind: 'phone', name, groupCapable: false,
-          castFrom: config.deviceName || 'Psysonic Android', castId, token: config.token, server });
-      });
+    ws.onopen = async () => {
+      const [server, castId] = await Promise.all([
+        currentServerKeys().catch(() => [] as string[]),
+        castIdOf(castDeviceId),
+      ]);
+      if (peers.get(route) !== ws) return;
+      console.info(`[cast] announcing ${name} to the hub, castId ${castId ?? 'none'}`);
+      send(route, { t: 'hello', v: 1, deviceId: id, kind: 'phone', name, groupCapable: false,
+        castFrom: config.deviceName || 'Psysonic Android', castId, token: config.token, server });
+    };
     ws.onclose = () => { if (peers.get(route) === ws) peers.delete(route); };
     let edits = Promise.resolve();
     ws.onmessage = async event => {

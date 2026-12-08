@@ -24,6 +24,7 @@ vi.mock('@/features/playback/store/applyServerPlayQueue', async importOriginal =
 }));
 
 import { reconcileStartupPlayQueues } from './startupPlayQueueReconcile';
+import { _resetQueuePlaybackIdleForTest, touchQueueMutationClock, resumeIdleQueuePull } from './queuePlaybackIdle';
 
 function remote(ids: string[], current = ids[0]) {
   return {
@@ -35,6 +36,7 @@ function remote(ids: string[], current = ids[0]) {
 
 beforeEach(() => {
   resetAllStores();
+  _resetQueuePlaybackIdleForTest();
   usePlayQueueSyncSettingsStore.setState({ enabled: true });
   _resetQueueResolverForTest();
   fetchPlayQueueForServerMock.mockReset();
@@ -208,6 +210,31 @@ describe('reconcileStartupPlayQueues', () => {
     }));
     resolveA?.(remote(['a1', 'a3'], 'a1'));
 
+    await expect(reconciliation).resolves.toBe('kept-local');
+    expect(applyMappedQueueMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('startup respects local user intent', () => {
+  it('does not fetch a stale remote queue after a user clears locally during startup', async () => {
+    usePlayerStore.setState({ queueItems: [], queueIndex: 0, currentTrack: null });
+    touchQueueMutationClock();
+    await expect(reconcileStartupPlayQueues()).resolves.toBe('kept-local');
+    expect(fetchPlayQueueForServerMock).not.toHaveBeenCalled();
+    expect(applyMappedQueueMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a fetched queue after a local mutation even if the queue looks unchanged', async () => {
+    let resolveA: ((value: ReturnType<typeof remote>) => void) | undefined;
+    fetchPlayQueueForServerMock.mockImplementation((serverId: string) => (
+      serverId === 'a'
+        ? new Promise<ReturnType<typeof remote>>(resolve => { resolveA = resolve; })
+        : Promise.resolve(remote(['b1'], 'b1'))
+    ));
+    const reconciliation = reconcileStartupPlayQueues();
+    touchQueueMutationClock();
+    resumeIdleQueuePull();
+    resolveA?.(remote(['a1', 'a3'], 'a1'));
     await expect(reconciliation).resolves.toBe('kept-local');
     expect(applyMappedQueueMock).not.toHaveBeenCalled();
   });

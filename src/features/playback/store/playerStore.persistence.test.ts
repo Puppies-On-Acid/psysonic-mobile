@@ -403,3 +403,22 @@ describe('merge: restores the queue from any old persisted blob', () => {
     expect(merged.queueServerId).toBeNull();
   });
 });
+
+describe('large queue persistence deduplication', () => {
+  it('does not serialize or rewrite the queue for unrelated progress/UI updates', () => {
+    const queueItems = Array.from({ length: 5500 }, (_, i) => ({ serverId: 'srv-test', trackId: `t${i}` }));
+    usePlayerStore.setState({ queueItems, queueIndex: 0, currentTrack: null });
+    const writes = vi.spyOn(localStorage, 'setItem');
+    try {
+      for (let i = 1; i <= 50; i++) usePlayerStore.setState({ currentTime: i, progress: i / 100 });
+      expect(writes.mock.calls.filter(([key]) => key === 'psysonic-player')).toHaveLength(0);
+      usePlayerStore.setState({ queueIndex: 10 });
+      expect(writes.mock.calls.filter(([key]) => key === 'psysonic-player')).toHaveLength(1);
+      const saved = JSON.parse(localStorage.getItem('psysonic-player') ?? '{}');
+      expect(saved.state.queueItems).toEqual(queueItems);
+      expect(saved.state.queueItemsIndex).toBe(10);
+    } finally {
+      writes.mockRestore();
+    }
+  });
+});

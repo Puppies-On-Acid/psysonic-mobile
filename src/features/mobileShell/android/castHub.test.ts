@@ -86,7 +86,7 @@ it('answers library requests and publishes Up next as the selected receiver', as
     static connections: Socket[] = [];
     readyState = 1;
     onmessage?: (event: {data: string}) => Promise<void>;
-    onopen?: () => void;
+    onopen?: () => Promise<void>;
     constructor() { Socket.connections.push(this); }
     send(text: string) { messages.push(JSON.parse(text)); }
     close() {}
@@ -106,8 +106,10 @@ it('answers library requests and publishes Up next as the selected receiver', as
     vi.advanceTimersByTime(1500);
     const socket = Socket.connections[0];
     expect(bridge.discover).toHaveBeenCalledWith(true);
-    socket.onopen?.();
-    await vi.advanceTimersByTimeAsync(0);
+    // WebCrypto digest completion is native asynchronous work, not a fake
+    // timer. Await the handshake itself before checking its real SHA-256 ID.
+    expect(socket.onopen).toBeTypeOf('function');
+    await socket.onopen?.();
     expect(messages).toContainEqual(expect.objectContaining({ t: 'hello', groupCapable: false, server: ['server-key'], castId: '3eb1bd439947eb762998e566ccc2e099' }));
     const result = { albums: [{ id: 'album', name: 'Test album' }] };
     vi.mocked(hubBrowse).mockResolvedValue(result);

@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "check = compile this branch for Android; apk = build an installable test APK (debug-signed, arm64 and 32-bit arm) and attach it to the run"
+        description: "check = compile this branch for Android; apk = build a persistently signed test APK (arm64 and 32-bit arm) and attach it to the run"
         type: choice
         options: [check, apk]
         default: check
 
 concurrency:
-  group: psysonic-android-${{ inputs.mode }}
+  group: psysonic-android-v2-${{ inputs.mode }}
   cancel-in-progress: true
 
 permissions:
@@ -104,7 +104,24 @@ jobs:
     if: inputs.mode == 'apk'
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    environment: psysonic-ci-signing
     steps:
+      - name: Require dedicated CI signing credentials
+        env:
+          CI_KEYSTORE_B64: ${{ secrets.PSYSONIC_CI_KEYSTORE_B64 }}
+          CI_KEYSTORE_PASSWORD: ${{ secrets.PSYSONIC_CI_KEYSTORE_PASSWORD }}
+          CI_CERT_SHA256: ${{ vars.PSYSONIC_CI_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CI_KEYSTORE_B64" ] || [ -z "$CI_KEYSTORE_PASSWORD" ]; then
+            echo '::error::Configure the dedicated CI keystore and password in the psysonic-ci-signing environment.'
+            exit 1
+          fi
+          if [[ ! "$CI_CERT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo '::error::Configure the expected signing certificate SHA-256 (64 hex characters, no colons).'
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
@@ -142,7 +159,8 @@ jobs:
 
       # What the Android app needs beyond Tauri's Gradle template (see the script).
       # PSYSONIC_ANDROID_CI: the test APK gets its own id (dev.psysonic.player.ci), so it
-      # installs next to the Play and tester builds, and signs with the debug key.
+      # installs next to the Play and tester builds. The temporary debug signature is
+      # replaced with the dedicated CI signing key before any APK is uploaded.
       - run: node src-tauri/android/patch-gen.mjs
         env:
           PSYSONIC_ANDROID_CI: '1'
@@ -158,13 +176,42 @@ jobs:
         # One APK for both: Android picks the matching native library.
         run: npx tauri android build --ci --apk --target aarch64 --target armv7
 
-      - name: Collect the APK
+      # Signing is deliberately separate from npm, Cargo and Gradle execution: the
+      # dedicated CI key is never needed by the build toolchain.
+      - name: Sign and verify the APK
+        env:
+          CI_KEYSTORE_B64: ${{ secrets.PSYSONIC_CI_KEYSTORE_B64 }}
+          CI_KEYSTORE_PASSWORD: ${{ secrets.PSYSONIC_CI_KEYSTORE_PASSWORD }}
+          CI_CERT_SHA256: ${{ vars.PSYSONIC_CI_CERT_SHA256 }}
         run: |
-          apk=$(find src-tauri/gen/android -name '*.apk' -path '*release*' | head -n 1)
-          if [ -z "$apk" ]; then echo "::error::No APK found"; exit 1; fi
+          set -euo pipefail
+          umask 077
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/psysonic-signing.XXXXXX")
+          trap 'rm -rf "$signing_dir"' EXIT
+          printf '%s' "$CI_KEYSTORE_B64" | base64 --decode > "$signing_dir/ci.p12"
+          unset CI_KEYSTORE_B64
+          mapfile -t apks < <(find src-tauri/gen/android -name '*.apk' -path '*release*' -type f)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one release APK, found ${#apks[@]}"
+            exit 1
+          fi
+          mapfile -t signers < <(find "$ANDROID_SDK_ROOT/build-tools" -type f -name apksigner | sort -V)
+          if [ "${#signers[@]}" -eq 0 ]; then echo '::error::Android apksigner not found'; exit 1; fi
+          apksigner="${signers[${#signers[@]}-1]}"
           mkdir -p out
-          cp "$apk" "out/psysonic-${{ github.run_number }}-ci.apk"
-          ls -la out
+          output="out/psysonic-${{ github.run_number }}-ci.apk"
+          "$apksigner" sign --ks "$signing_dir/ci.p12" --ks-type PKCS12 \
+            --ks-key-alias psysonic-ci --ks-pass env:CI_KEYSTORE_PASSWORD \
+            --key-pass env:CI_KEYSTORE_PASSWORD --out "$output" "${apks[0]}"
+          unset CI_KEYSTORE_PASSWORD
+          "$apksigner" verify --verbose --print-certs "$output" > "$signing_dir/verification.txt"
+          mapfile -t fingerprints < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' "$signing_dir/verification.txt")
+          if [ "${#fingerprints[@]}" -ne 1 ] || [ "${fingerprints[0],,}" != "${CI_CERT_SHA256,,}" ]; then
+            echo '::error::APK signer does not match the pinned CI signing certificate.'
+            exit 1
+          fi
+          echo "Verified APK signing certificate SHA-256: ${fingerprints[0]}"
+          ls -l "$output"
 
       - uses: actions/upload-artifact@v7
         with:

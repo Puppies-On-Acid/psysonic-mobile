@@ -225,6 +225,9 @@ export const BACKUP_EXCLUSIONS: Readonly<Record<string, string>> = {
   // IndexedDB home of the offline and local-media keys above on the phone (largeStorage.ts).
   'psysonic-large-storage': 'local media records on this machine',
   'psysonic-hot-cache': 'cache contents on this disk',
+  // A pending remote deletion is an operation, not a preference. Importing
+  // it on another installation could replay a stale destructive queue edit.
+  'psysonic-pending-queue-clears-v1': 'unacknowledged queue clear operations from this installation; never replay from a backup',
   // Touch shell: restored on a phone without downloads, it would leave nothing to play.
   'psysonic-offline-only': 'offline switch of this device, follows its downloads',
   // Android TV: the language picked in the TV's own settings, for that TV's screens only.

@@ -210,3 +210,55 @@ describe('play queue reads', () => {
     expect(queue.songs[0]).toMatchObject({ id: canonical, albumId: canonical });
   });
 });
+
+describe('bulk play queue normalization', () => {
+  it.each([50, 5500, 50000])('reads migration state once for %i songs', async count => {
+    const profileId = '123e4567-e89b-42d3-a456-426614174000';
+    const legacyId = '550e8400-e29b-41d4-a716-446655440000';
+    localStorage.setItem('psysonic-auth', JSON.stringify({
+      state: { servers: [{ id: profileId, url: 'https://music.test' }] },
+    }));
+    localStorage.setItem(NAVIDROME_CANONICAL_MIGRATION_CHECKPOINT_KEY, JSON.stringify({
+      version: 1,
+      servers: {
+        'music.test': { canonicalVersion: 1, phase: 'ready', checkedVersion: '0.64.0' },
+      },
+    }));
+    const entry = Array.from({ length: count }, () => ({
+      id: legacyId, albumId: legacyId, artistId: legacyId,
+      artists: [{ id: legacyId, name: 'Artist' }],
+      albumArtists: [{ id: legacyId, name: 'Artist' }],
+      contributors: [{ artist: { id: legacyId, name: 'Artist' }, role: 'composer' }],
+    }));
+    apiForServerMock.mockResolvedValueOnce({ playQueue: { current: legacyId, entry } });
+    const reads = vi.spyOn(localStorage, 'getItem');
+    try {
+      const queue = await fetchPlayQueueForServer(profileId);
+      const canonical = canonicalNavidromeId(legacyId);
+      expect(queue.songs).toHaveLength(count);
+      expect(queue.current).toBe(canonical);
+      expect(queue.songs[count - 1]).toMatchObject({
+        id: canonical, albumId: canonical, artistId: canonical,
+        artists: [{ id: canonical }],
+        albumArtists: [{ id: canonical }],
+        contributors: [{ artist: { id: canonical } }],
+      });
+      for (const key of ['psysonic-auth', NAVIDROME_CANONICAL_BOOTSTRAP_LOCK_KEY,
+        NAVIDROME_CANONICAL_MIGRATION_CHECKPOINT_KEY]) {
+        expect(reads.mock.calls.filter(([readKey]) => readKey === key)).toHaveLength(1);
+      }
+      // A later response must observe a newly active migration lock.
+      localStorage.setItem(NAVIDROME_CANONICAL_BOOTSTRAP_LOCK_KEY, '1');
+      apiForServerMock.mockResolvedValueOnce({ playQueue: { entry: [entry[0]] } });
+      await expect(fetchPlayQueueForServer(profileId)).rejects.toThrow('canonical_migration_active');
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it('does not require migration readiness to return an empty queue', async () => {
+    localStorage.setItem(NAVIDROME_CANONICAL_BOOTSTRAP_LOCK_KEY, '1');
+    apiForServerMock.mockResolvedValueOnce({ playQueue: { entry: [] } });
+    await expect(fetchPlayQueueForServer('music.test')).resolves.toEqual({ songs: [] });
+  });
+});
