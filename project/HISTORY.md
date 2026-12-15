@@ -1,0 +1,11 @@
+# Psysonic Mobile work history — durable checkpoint ledger
+
+**Rule:** append dated, source-attributed checkpoints; use explicit evidence labels and do not overwrite the past when a later bug/regression appears. This is not the live priority list; see [STATUS](https://github.com/Puppies-On-Acid/psysonic-mobile/blob/meta/project-hub/project/STATUS.md). Entries below were verified on GitHub on 2026-12-15 unless labeled otherwise.
+
+| Date | Event / evidence | Verification label |
+| --- | --- | --- |
+| 2026-12-07 | Fork issue [#1](https://github.com/Puppies-On-Acid/psysonic-mobile/issues/1) opened (label `bug`, 16:55 UTC): startup responsiveness, large-library scalability and queue synchronization reliability on a Pixel-class Android phone with about 5,500 downloaded tracks. Evidence in the issue is a redacted device log. Causal mechanism of tap failure stated as unknown. | GitHub-verified creation; device findings are owner-reported in the issue, not independently reproduced |
+| 2026-12-07 | Draft PR [#2](https://github.com/Puppies-On-Acid/psysonic-mobile/pull/2) opened (16:57 UTC) from `fix/mobile-startup-performance` against fork main, titled "Mobile startup reliability and scalability (Issue #1)", body: "Do not merge". PR last updated 2026-12-08 08:26 UTC. | GitHub-verified; contents unverified until checks pass, per the PR text |
+| 2026-12-15 | Branch `fix/mobile-startup-performance` observed at [`8df55f80`](https://github.com/Puppies-On-Acid/psysonic-mobile/commit/8df55f808160733811fc259adee001219698d9a4) (last commit 2026-12-07: Android CI signing requirement); diff against fork main is 37 files, 1,219 insertions, 145 deletions. | `git` fetch and diff stat; no tests run, CI results not readable in this session |
+| 2026-12-15 | Refs observed: Psysonic/psysonic-mobile main `99acd000`; Psysonic/psysonic main `4236e4e4`; fork main [`8aaf7a35`](https://github.com/Puppies-On-Acid/psysonic-mobile/commit/8aaf7a35bdf1b15ab7f52b34775aa8b121741bc8) (merge of upstream PR #81). | `git ls-remote` and `gh api` |
+| 2026-12-15 | **Project Hub v0.1 created** as orphan branch `meta/project-hub`, mirroring the desktop fork hub's rules (D-001); handoff issue #3 chosen by the owner (D-002). | Owner request in the project conversation; commit linked from the handoff issue |
