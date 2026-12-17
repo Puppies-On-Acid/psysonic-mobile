@@ -205,12 +205,17 @@ jobs:
             --key-pass env:CI_KEYSTORE_PASSWORD --out "$output" "${apks[0]}"
           unset CI_KEYSTORE_PASSWORD
           "$apksigner" verify --verbose --print-certs "$output" > "$signing_dir/verification.txt"
-          mapfile -t fingerprints < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' "$signing_dir/verification.txt")
-          if [ "${#fingerprints[@]}" -ne 1 ] || [ "${fingerprints[0],,}" != "${CI_CERT_SHA256,,}" ]; then
-            # Certificate digests and scheme results are public; the key never appears here.
+          # apksigner's labels change between build-tools releases (the v3.2-capable one no
+          # longer prints "Signer #1 certificate SHA-256 digest:"), so read every SHA-256
+          # certificate digest it reports, whatever the label, and require exactly one.
+          mapfile -t fingerprints < <(grep -iE 'sha-?256' "$signing_dir/verification.txt" \
+            | grep -viE 'public key|algorithm' | grep -oiE '\b[0-9a-f]{64}\b' | tr 'A-F' 'a-f' | sort -u)
+          if [ "${#fingerprints[@]}" -ne 1 ] || [ "${fingerprints[0]}" != "${CI_CERT_SHA256,,}" ]; then
+            # Certificates, digests and scheme results are public; the key never appears here.
             echo "Expected SHA-256: ${CI_CERT_SHA256,,}"
-            echo "Found ${#fingerprints[@]} signer digest(s): ${fingerprints[*]:-none}"
-            grep -E '^(Verifies|DOES NOT VERIFY|Verified using|Number of signers|Signer.*(DN|SHA-256 digest))' "$signing_dir/verification.txt" || true
+            echo "Found ${#fingerprints[@]} certificate digest(s): ${fingerprints[*]:-none}"
+            echo "apksigner $("$apksigner" --version 2>/dev/null || echo unknown), output without file warnings:"
+            grep -v '^WARNING' "$signing_dir/verification.txt" | head -n 60 || true
             echo '::error::APK signer does not match the pinned CI signing certificate.'
             exit 1
           fi
