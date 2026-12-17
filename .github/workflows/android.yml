@@ -207,6 +207,10 @@ jobs:
           "$apksigner" verify --verbose --print-certs "$output" > "$signing_dir/verification.txt"
           mapfile -t fingerprints < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' "$signing_dir/verification.txt")
           if [ "${#fingerprints[@]}" -ne 1 ] || [ "${fingerprints[0],,}" != "${CI_CERT_SHA256,,}" ]; then
+            # Certificate digests and scheme results are public; the key never appears here.
+            echo "Expected SHA-256: ${CI_CERT_SHA256,,}"
+            echo "Found ${#fingerprints[@]} signer digest(s): ${fingerprints[*]:-none}"
+            grep -E '^(Verifies|DOES NOT VERIFY|Verified using|Number of signers|Signer.*(DN|SHA-256 digest))' "$signing_dir/verification.txt" || true
             echo '::error::APK signer does not match the pinned CI signing certificate.'
             exit 1
           fi
