@@ -6,6 +6,7 @@ import { useAuthStore } from '@/store/authStore';
 import type { LocalPlaybackEntry, PinnedGroup, PinSource } from '@/store/localPlaybackStore';
 import {
   localPlaybackEntryHasPinSource,
+  localPlaybackPinSources,
   useLocalPlaybackStore,
 } from '@/store/localPlaybackStore';
 import { findLocalPlaybackEntry, hasLocalLibraryBytes } from '@/store/localPlaybackResolve';
@@ -35,6 +36,24 @@ export function localEntrySatisfiesOriginalRequirement(
 ): boolean {
   if (!entry?.localPath) return false;
   return entry.originalBytesVerified === true;
+}
+
+/**
+ * The track is on disk with original bytes under this index key and already carries
+ * exactly this pin, name included: a pin run has nothing to download or write for it.
+ */
+export function trackAlreadyInPin(
+  entry: LocalPlaybackEntry | null,
+  serverIndexKey: string,
+  pinSource: PinSource,
+): boolean {
+  return !!entry
+    && entry.tier === 'library'
+    && entry.serverIndexKey === serverIndexKey
+    && localEntrySatisfiesOriginalRequirement(entry, serverIndexKey)
+    && localPlaybackPinSources(entry).some(source => source.kind === pinSource.kind
+      && source.sourceId === pinSource.sourceId
+      && source.displayName === pinSource.displayName);
 }
 
 export function resolveOfflineAlbumMeta(
