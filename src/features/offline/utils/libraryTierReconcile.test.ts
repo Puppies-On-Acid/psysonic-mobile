@@ -75,3 +75,34 @@ describe('offline reconciliation preserves downloads on ambiguous disk evidence'
     expect(mocks.prune).toHaveBeenCalledWith(expect.objectContaining({ keepPaths: [] }));
   });
 });
+
+describe('re-indexing a track found on disk', () => {
+  const hit = (over: Partial<{ path: string; size: number; layoutFingerprint: string }> = {}) => ({
+    trackId: 't1', path: entry.localPath, size: entry.sizeBytes, layoutFingerprint: 'fp2', suffix: 'flac', ...over,
+  });
+
+  it('keeps the verified mark when the row is rewritten for the same file', async () => {
+    mocks.discover.mockResolvedValue([hit()]);
+    const result = await reconcileLibraryTierForServer('a');
+    expect(result.syncedFromDisk).toBe(1);
+    const rewritten = useLocalPlaybackStore.getState().entries[key];
+    expect(rewritten?.layoutFingerprint).toBe('fp2');
+    expect(rewritten?.originalBytesVerified).toBe(true);
+  });
+
+  it.each([
+    ['another path', { path: '/media/library/a.test/elsewhere/t1.flac' }],
+    ['another size', { size: 999 }],
+  ])('does not carry the mark over to %s', async (_label, over) => {
+    mocks.discover.mockResolvedValue([hit(over)]);
+    await reconcileLibraryTierForServer('a');
+    expect(useLocalPlaybackStore.getState().entries[key]?.originalBytesVerified).not.toBe(true);
+  });
+
+  it('does not mark a file it found without an index row as verified', async () => {
+    useLocalPlaybackStore.setState({ entries: {} });
+    mocks.discover.mockResolvedValue([hit()]);
+    await reconcileLibraryTierForServer('a');
+    expect(useLocalPlaybackStore.getState().entries[key]?.originalBytesVerified).not.toBe(true);
+  });
+});

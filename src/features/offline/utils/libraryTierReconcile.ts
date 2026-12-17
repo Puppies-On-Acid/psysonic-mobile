@@ -90,6 +90,12 @@ async function upsertFromProbe(
     pinSource: pinSource ?? existing?.pinSource,
     pinSources: pinSources ?? (existing ? localPlaybackPinSources(existing) : undefined),
     suffix,
+    // `upsertEntry` replaces the row. The same file keeps its verified original
+    // bytes; without the flag a re-indexed track counted as missing and was
+    // downloaded again on the pin's next run.
+    originalBytesVerified: existing?.originalBytesVerified === true
+      && existing.localPath === probe.path
+      && existing.sizeBytes === probe.size,
   });
 }
 
