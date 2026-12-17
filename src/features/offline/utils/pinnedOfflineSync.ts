@@ -19,6 +19,7 @@ import {
 import { resolveIndexKey, serverIndexKeyForProfile } from '@/lib/server/serverIndexKey';
 import { resolveServerIdForIndexKey } from '@/lib/server/serverLookup';
 import { findLocalPlaybackEntry } from '@/store/localPlaybackResolve';
+import { trackAlreadyInPin } from '@/features/offline/utils/offlineLibraryHelpers';
 import {
   enqueueOfflinePin,
   getOfflinePinCancellationEpoch,
@@ -311,6 +312,10 @@ export async function syncPinnedSourceIfNeeded(
   }
 
   if (!isCurrent()) return;
+  // The hourly playlist sync and every library sync land here. Re-running a pin
+  // that has every song walks all of its tracks for nothing; only a change does.
+  const pinSource: PinSource = { kind, sourceId, displayName };
+  if (unique.every(song => trackAlreadyInPin(findLocalPlaybackEntry(song.id, serverId), indexKey, pinSource))) return;
 
   const enqueued = enqueueOfflinePin({
     albumId: sourceId,
