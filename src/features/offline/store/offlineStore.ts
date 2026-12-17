@@ -29,6 +29,7 @@ import {
   isOfflinePinComplete,
   localEntrySatisfiesOriginalRequirement,
   pendingOfflinePinSongs,
+  trackAlreadyInPin,
 } from '@/features/offline/utils/offlineLibraryHelpers';
 import { librarySqlServerId } from '@/lib/api/coverCache';
 import { keepDownloadCovers } from '@/features/offline/utils/downloadCoverSeam';
@@ -94,6 +95,13 @@ export interface OfflineAlbumMeta {
 }
 
 export type { DownloadJob } from '@/features/offline/store/offlineJobStore';
+
+/** Longest stretch the walk over tracks already on disk runs before letting input through. */
+const JOIN_SLICE_MS = 8;
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => { setTimeout(resolve, 0); });
+}
 
 function serverIndexKeyForOffline(serverId: string): string {
   const server = useAuthStore.getState().servers.find(s => s.id === serverId);
@@ -387,8 +395,23 @@ async function runOfflinePinDownloadWithServerLease(
   // while other tracks still have to be downloaded. Otherwise the pin cannot
   // complete, and removing the other pin deletes the shared files.
   const pendingIds = new Set(pendingSongs.map(s => s.id));
+  // A re-run (resume, reconnect, playlist sync) walks every track already on disk.
+  // With a held server lease each iteration awaits only microtasks, so without a
+  // break the whole walk ran as one task: taps waited for it (minutes at 5,500
+  // tracks). Tracks that already carry this pin need no write, and the walk
+  // gives the event loop a turn every few milliseconds.
+  let sliceStartedAt = performance.now();
   for (const song of songs) {
     if (pendingIds.has(song.id)) continue;
+    if (performance.now() - sliceStartedAt >= JOIN_SLICE_MS) {
+      await yieldToEventLoop();
+      sliceStartedAt = performance.now();
+      if (isCancelled()) {
+        await finishCancelledDownload();
+        return 'cancelled';
+      }
+    }
+    if (trackAlreadyInPin(findLocalPlaybackEntry(song.id, serverId), serverIndexKeyForOffline(serverId), pinSource)) continue;
     const finishTrackTransfer = await beginOfflineTrackTransfer(
       serverIndexKeyForOffline(serverId),
       song.id,

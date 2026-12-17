@@ -35,6 +35,7 @@ import { bootstrapAllIndexedServers } from '@/lib/library/librarySession';
 import { hydrateQueueFromIndex } from '@/features/playback/store/queueRestore';
 import { reconcileStartupPlayQueues } from '@/features/playback/store/startupPlayQueueReconcile';
 import { markStartupQueueSettled } from '@/features/playback/store/startupQueueSettled';
+import { retryPendingQueueClears } from '@/features/playback/store/queueSync';
 import { useLibraryAnalysisBackfill } from '@/lib/library/hooks/useLibraryAnalysisBackfill';
 import { useCoverArtPrefetch } from '../cover/useCoverArtPrefetch';
 import { useLibraryCoverBackfill } from '@/cover/useLibraryCoverBackfill';
@@ -43,6 +44,8 @@ import { runCoverIdbUpgradeMigration } from '@/app/migrations/coverIdbUpgradeMig
 import { useMigrationOrchestrator } from '@/app/hooks/useMigrationOrchestrator';
 import { useHiddenSequence } from '@/app/hooks/useHiddenSequence';
 import { IS_MOBILE_SHELL, IS_WINDOWS } from '@/lib/util/platform';
+import { frontendDebugLog } from '@/lib/api/debugLog';
+import { isDebugLoggingModeActive } from '@/lib/perf/debugLoggingMode';
 import TauriEventBridge from './TauriEventBridge';
 import AppShell from './AppShell';
 import ErrorBoundary from '@/app/ErrorBoundary';
@@ -53,6 +56,21 @@ import BenchmarkRunner from './BenchmarkRunner';
 
 const Login = lazy(() => import('@/features/auth/pages/Login'));
 
+/** Wall-clock phase timing, not a claim that an async phase blocked the UI. */
+async function timedStartupPhase<T>(phase: string, work: () => Promise<T>): Promise<T> {
+  if (!IS_MOBILE_SHELL || !isDebugLoggingModeActive()) return work();
+  const start = performance.now();
+  frontendDebugLog('mobile-startup', JSON.stringify({ phase, event: 'begin', atMs: Math.round(start) }));
+  try {
+    return await work();
+  } finally {
+    frontendDebugLog('mobile-startup', JSON.stringify({
+      phase, event: 'end', atMs: Math.round(performance.now()),
+      elapsedMs: Math.round(performance.now() - start),
+    }));
+  }
+}
+
 /**
  * Main webview tree. Hosts the router, the application shell (sidebar /
  * player bar / queue panel / main scroll viewport), the Tauri event bridge,
@@ -61,6 +79,54 @@ const Login = lazy(() => import('@/features/auth/pages/Login'));
  */
 export default function MainApp() {
   const exportPickerOpen = useNewAlbumsExportDialogStore(s => s.open);
+
+  // Diagnostic-only, bounded to the first three minutes of this webview.
+  // Count dispatched input without recording targets, coordinates or content.
+  useEffect(() => {
+    if (!IS_MOBILE_SHELL || !isDebugLoggingModeActive()) return;
+    const started = performance.now();
+    let last = started;
+    let maxGapMs = 0;
+    let pointerDown = 0;
+    let pointerUp = 0;
+    let clicks = 0;
+    let maxDispatchDelayMs = 0;
+    const recordInput = (event: Event) => {
+      if (event.type === 'pointerdown') pointerDown++;
+      else if (event.type === 'pointerup') pointerUp++;
+      else clicks++;
+      const delay = performance.now() - event.timeStamp;
+      if (delay >= 0) maxDispatchDelayMs = Math.max(maxDispatchDelayMs, delay);
+    };
+    const events = ['pointerdown', 'pointerup', 'click'] as const;
+    events.forEach(event => document.addEventListener(event, recordInput, true));
+    const report = () => {
+      frontendDebugLog('mobile-startup', JSON.stringify({
+        event: 'input-sample', atMs: Math.round(performance.now()),
+        visible: document.visibilityState === 'visible',
+        maxTimerGapMs: Math.round(maxGapMs),
+        pointerDown, pointerUp, clicks,
+        maxDispatchDelayMs: Math.round(maxDispatchDelayMs),
+      }));
+      maxGapMs = pointerDown = pointerUp = clicks = maxDispatchDelayMs = 0;
+    };
+    const heartbeat = window.setInterval(() => {
+      const now = performance.now();
+      maxGapMs = Math.max(maxGapMs, now - last);
+      last = now;
+    }, 100);
+    const reports = window.setInterval(report, 5000);
+    const stop = () => {
+      window.clearInterval(heartbeat);
+      window.clearInterval(reports);
+      events.forEach(event => document.removeEventListener(event, recordInput, true));
+    };
+    const deadline = window.setTimeout(stop, 180000);
+    return () => {
+      window.clearTimeout(deadline);
+      stop();
+    };
+  }, []);
 
   // One-time bridge from the per-tab Advanced group (v1.46) to the global
   // Advanced Mode toggle. Idempotent — flagged in localStorage.
@@ -85,13 +151,15 @@ export default function MainApp() {
     if (shouldReconcileStartupQueue) startupQueueReconcileStartedRef.current = true;
     void (async () => {
       try {
-        await bootstrapAllIndexedServers();
-        await hydrateQueueFromIndex();
+        await timedStartupPhase('indexed-server-bootstrap', bootstrapAllIndexedServers);
+        await timedStartupPhase('queue-hydrate', hydrateQueueFromIndex);
         if (shouldReconcileStartupQueue) {
-          await reconcileStartupPlayQueues();
+          // Pending clear intents fence remote reads until acknowledged.
+          void retryPendingQueueClears();
+          await timedStartupPhase('queue-reconcile', reconcileStartupPlayQueues);
         }
       } finally {
-        markStartupQueueSettled();
+        if (shouldReconcileStartupQueue) markStartupQueueSettled();
       }
     })();
   }, [activeServerId, serverIdsKey, masterEnabled, migrationReady]);
@@ -152,12 +220,12 @@ export default function MainApp() {
     let disposed = false;
     const shouldContinue = () => !disposed;
     void (async () => {
-      await runLegacyOfflineFileMigration(undefined, shouldContinue);
+      await timedStartupPhase('offline-legacy-migration', () => runLegacyOfflineFileMigration(undefined, shouldContinue));
       if (disposed) return;
       const servers = useAuthStore.getState().servers;
       for (const server of servers) {
         if (disposed) return;
-        await reconcileLibraryTierForServer(server.id, shouldContinue);
+        await timedStartupPhase('offline-library-reconcile', () => reconcileLibraryTierForServer(server.id, shouldContinue));
       }
       if (disposed) return;
       scheduleResumeIncompleteOfflinePins();

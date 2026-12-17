@@ -203,6 +203,9 @@ function applyMigrationResults(
       pinSource: prev?.pinSource,
       pinSources: prev?.pinSources,
       suffix: prev?.suffix ?? 'mp3',
+      // A moved file keeps its verified original bytes (see `upsertFromProbe`).
+      originalBytesVerified: prev?.originalBytesVerified === true
+        && (!r.size || r.size === prev.sizeBytes),
     });
     if (r.relocated) relocated += 1;
   }

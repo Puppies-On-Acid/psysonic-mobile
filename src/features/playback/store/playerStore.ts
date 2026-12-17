@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { readInitialNetworkLovedCache, persistNetworkLovedCache } from '@/features/playback/store/networkLovedCacheStorage';
 import { readInitialPlayerPrefs, persistPlayerPrefs } from '@/features/playback/store/playerPrefsStorage';
-import { createHydrationGatedStorage, createSafeJSONStorage } from '@/lib/util/safeStorage';
+import { createDedupedSafeJSONStorage } from '@/lib/util/safeStorage';
 import { emitPlaybackProgress } from '@/features/playback/store/playbackProgress';
 import type { QueueItemRef, Track } from '@/lib/media/trackTypes';
 import type { PlayerState } from '@/features/playback/store/playerStoreTypes';
@@ -131,8 +131,7 @@ export const usePlayerStore = create<PlayerState>()(
       // Quota-safe: a failed persist write (huge queue > localStorage quota)
       // must never throw, or it aborts the `set()` it fires from — that is what
       // killed `playTrack` before `audio_play`. See safeStorage.ts.
-      storage: createHydrationGatedStorage(
-        createSafeJSONStorage(),
+      storage: createDedupedSafeJSONStorage(
         () => playerPersistWritesEnabled
           && isMainPlayerPersistenceWindow()
           && !navidromeCanonicalBootstrapIsActive(),
@@ -146,13 +145,13 @@ export const usePlayerStore = create<PlayerState>()(
         // Thin-state: persist the whole ordered ref list (tiny) — no windowed
         // fat `queue: Track[]` anymore. `queueItemsIndex` doubles as the
         // restore-pending sentinel a fresh rehydrate carries back, telling
-        // `hydrateQueueFromIndex` the refs still need a full resolve.
+        // `hydrateQueueFromIndex` the refs still need their metadata window resolved.
         queueItems: state.queueItems,
         queueItemsIndex: state.queueIndex,
         queueSource: state.queueSource,
         // currentTime is intentionally NOT persisted here.
-        // handleAudioProgress fires every 100ms and each setState with a
-        // persisted field triggers a full JSON serialisation to localStorage.
+        // Nonpersisted updates now skip serialization when these immutable
+        // fields are unchanged, including frequent progress events.
         // Resume position is recovered from Subsonic savePlayQueue (5s debounce).
       }),
       // Rebuild `queueItems` from ANY older persisted blob shape so an upgrade

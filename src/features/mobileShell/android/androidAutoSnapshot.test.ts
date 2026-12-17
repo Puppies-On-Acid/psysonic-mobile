@@ -114,3 +114,17 @@ describe('buildCarResume', () => {
     expect(await buildCarResume()).toBeNull();
   });
 });
+
+describe('large car snapshots', () => {
+  it('retains a complete ordered 5500-track playlist', async () => {
+    for (const key of Object.keys(lists)) delete lists[key];
+    for (const key of Object.keys(shown)) delete shown[key];
+    lists.tabs = { sections: [{ header: '', grid: false, items: [row('playlist|srv|p1', true)] }] };
+    lists['playlist|srv|p1'] = { sections: [] };
+    const tracks = Array.from({ length: 5500 }, (_, i) => track(`t${i}`));
+    shown['playlist|srv|p1'] = tracks;
+    const snapshot = await buildCarSnapshot();
+    expect(snapshot.plays['playlist|srv|p1'].map(entry => entry.track.id))
+      .toEqual(tracks.map(entry => entry.id));
+  });
+});

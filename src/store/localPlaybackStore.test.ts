@@ -155,3 +155,26 @@ describe('local playback eviction server scope', () => {
     expect(useLocalPlaybackStore.getState().getEntry('shared', 'a.test')).toBeNull();
   });
 });
+
+describe('bulk offline index removal', () => {
+  it('removes the intended rows in one store update and preserves other owners', () => {
+    const entries: Record<string, LocalPlaybackEntry> = Object.fromEntries(Array.from({ length: 5500 }, (_, i) => {
+      const entry = { ...ephemeralEntry('a.test', `t${i}`, `/media/${i}.flac`), tier: 'library' as const };
+      return [localPlaybackEntryKey(entry.serverIndexKey, entry.trackId), entry];
+    }));
+    const foreign = ephemeralEntry('b.test', 't1', '/media/foreign.flac');
+    entries[localPlaybackEntryKey('b.test', 't1')] = foreign;
+    useLocalPlaybackStore.setState({ entries });
+    let changes = 0;
+    const off = useLocalPlaybackStore.subscribe(() => { changes++; });
+    try {
+      useLocalPlaybackStore.getState().removeEntries(
+        Array.from({ length: 200 }, (_, i) => ({ serverIndexKey: 'a.test', trackId: `t${i}` })),
+        'reconcile-missing-bytes',
+      );
+      expect(changes).toBe(1);
+      expect(Object.keys(useLocalPlaybackStore.getState().entries)).toHaveLength(5301);
+      expect(useLocalPlaybackStore.getState().getEntry('t1', 'b.test')).toBe(foreign);
+    } finally { off(); }
+  });
+});

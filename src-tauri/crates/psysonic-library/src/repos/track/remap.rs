@@ -50,9 +50,12 @@ impl TrackRepository<'_> {
         }
         self.store
             .with_conn_mut("track.upsert_batch_remap", |conn| {
+                let started = std::time::Instant::now();
                 let tx = conn.transaction()?;
                 let mut affected_album_scopes =
                     crate::browse_projection::collect_affected_album_scopes(&tx, rows)?;
+                let scopes_ms = started.elapsed().as_millis();
+                let row_started = std::time::Instant::now();
                 let mut remapped: Vec<RemapEntry> = Vec::new();
                 let mut upsert = tx.prepare_cached(UPSERT_SQL)?;
                 let mut remap_lookup = if unstable_track_ids {
@@ -211,6 +214,8 @@ impl TrackRepository<'_> {
 
                 drop(upsert);
                 drop(remap_lookup);
+                let rows_ms = row_started.elapsed().as_millis();
+                let tags_started = std::time::Instant::now();
                 if sparse_payload {
                     for row in rows {
                         normalize_sparse_album_version_provenance(
@@ -223,6 +228,8 @@ impl TrackRepository<'_> {
                     invalidate_album_list_completion(&tx, rows)?;
                 }
                 sync_persisted_track_tag_rows(&tx, rows)?;
+                let tags_ms = tags_started.elapsed().as_millis();
+                let identity_started = std::time::Instant::now();
                 crate::identity::record_tracks(
                     &tx,
                     rows.iter()
@@ -242,9 +249,23 @@ impl TrackRepository<'_> {
                         .map(|entry| (entry.server_id.as_str(), entry.old_id.as_str())),
                 )?;
                 crate::identity::record_album_scopes(&tx, &affected_album_scopes)?;
+                let identity_ms = identity_started.elapsed().as_millis();
+                let projection_started = std::time::Instant::now();
                 crate::browse_projection::refresh_album_scopes(&tx, affected_album_scopes)?;
+                let projection_ms = projection_started.elapsed().as_millis();
 
+                let commit_started = std::time::Instant::now();
                 tx.commit()?;
+                let commit_ms = commit_started.elapsed().as_millis();
+                if started.elapsed().as_millis() >= 200 {
+                    crate::app_eprintln!(
+                        "[library-db] remap phases rows={} remaps={} unstable_ids={} sparse={} scopes_ms={scopes_ms} rows_ms={rows_ms} tags_ms={tags_ms} identity_ms={identity_ms} projection_ms={projection_ms} commit_ms={commit_ms}",
+                        rows.len(),
+                        remapped.len(),
+                        unstable_track_ids,
+                        sparse_payload,
+                    );
+                }
                 Ok(RemapStats { remapped })
             })
     }

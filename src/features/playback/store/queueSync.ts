@@ -1,5 +1,7 @@
 import { NAVIDROME_PUBLIC_SHARE_SERVER_ID } from '@/lib/share/navidromePublicSharePlayback';
 import { savePlayQueue } from '@/lib/api/subsonicPlayQueue';
+import { buildQueueSyncProjection } from './queueSyncProjection';
+import { forgetAllQueueClears, forgetQueueClear, pendingQueueClearServers, pendingQueueClearToken, rememberQueueClear } from './queueClearIntent';
 import type { QueueItemRef, Track } from '@/lib/media/trackTypes';
 import { isSubsonicServerReachable } from '@/lib/network/subsonicNetworkGuard';
 import {
@@ -47,9 +49,22 @@ import {
  */
 
 const SYNC_DEBOUNCE_MS = 5000;
-const QUEUE_ID_LIMIT = 1000;
+
 
 const syncTimeoutByServer = new Map<string, ReturnType<typeof setTimeout>>();
+// Distinguish explicit clears from ordinary debounced position writes. An
+// empty local queue by itself is not permission to clear a server's queue.
+const clearsInFlight = new Map<string, { token: string; promise: Promise<boolean> }>();
+const writesByServer = new Map<string, Promise<boolean>>();
+
+function orderedWrite(serverId: string, write: () => Promise<boolean>): Promise<boolean> {
+  const previous = writesByServer.get(serverId);
+  const next = previous ? previous.then(write, write) : write();
+  writesByServer.set(serverId, next);
+  const done = () => { if (writesByServer.get(serverId) === next) writesByServer.delete(serverId); };
+  void next.then(done, done);
+  return next;
+}
 
 /** A gate on top of the queue sync setting: while it says no, nothing is written to any server's play queue. */
 let serverWritesAllowed: () => boolean = () => true;
@@ -72,6 +87,7 @@ usePlayQueueSyncSettingsStore.subscribe(state => {
   if (state.enabled) return;
   for (const timeout of syncTimeoutByServer.values()) clearTimeout(timeout);
   syncTimeoutByServer.clear();
+  forgetAllQueueClears();
   clearAllQueuePushFailures();
   resumeIdleQueuePull();
 });
@@ -98,6 +114,11 @@ function queueRefsByServer(queue: QueueItemRef[]): Map<string, QueueItemRef[]> {
 }
 
 function cancelPendingQueueSync(serverId: string): void {
+  forgetQueueClear(serverId);
+  cancelPendingQueueTimer(serverId);
+}
+
+function cancelPendingQueueTimer(serverId: string): void {
   const timeout = syncTimeoutByServer.get(serverId);
   if (!timeout) return;
   clearTimeout(timeout);
@@ -113,11 +134,20 @@ function pushRefsForServer(
 ): Promise<boolean> {
   if (!canWriteQueue()) return Promise.resolve(true);
   if (!serverId || refs.length === 0) return Promise.resolve(true);
-  const ids = refs.slice(0, QUEUE_ID_LIMIT).map(r => r.trackId);
   const ownsCurrentTrack = currentTrack != null && playbackProfileIdForTrack(currentTrack) === serverId;
-  const currentId = ownsCurrentTrack ? currentTrack.id : ids[0];
-  const pos = ownsCurrentTrack ? Math.floor(currentTime * 1000) : 0;
-  return savePlayQueue(ids, currentId, pos, serverId).then(
+  const desiredCurrentId = ownsCurrentTrack ? currentTrack.id : null;
+  const ids = buildQueueSyncProjection(refs.map(r => r.trackId), desiredCurrentId);
+  const currentIncluded = desiredCurrentId !== null && ids.includes(desiredCurrentId);
+  const currentId = currentIncluded ? desiredCurrentId : ids[0];
+  const pos = currentIncluded ? Math.floor(currentTime * 1000) : 0;
+  return orderedWrite(serverId, () => {
+    if (!canWriteQueue()) return Promise.resolve(true);
+    if (pendingQueueClearToken(serverId)) return Promise.resolve(false);
+    if (!isQueueServerReachable(serverId)) {
+      markQueuePushFailed(serverId);
+      return Promise.resolve(false);
+    }
+    return savePlayQueue(ids, currentId, pos, serverId).then(
     () => {
       // Server accepted the queue: local and server agree, so any prior failed
       // push is resolved and idle auto-pull can safely resume.
@@ -132,7 +162,8 @@ function pushRefsForServer(
       markQueuePushFailed(serverId);
       return false;
     },
-  );
+    );
+  });
 }
 
 function scheduleQueueSyncToServer(
@@ -141,9 +172,10 @@ function scheduleQueueSyncToServer(
   currentTime: number,
 ): void {
   if (!canWriteQueue()) return;
-  if (!isPlaybackServerReachable()) return;
   const serverId = getPlaybackServerId();
+  if (!filterQueueRefsForPlaybackServer(queue).length) return;
   cancelPendingQueueSync(serverId);
+  if (!isPlaybackServerReachable()) return;
   const timeout = setTimeout(() => {
     syncTimeoutByServer.delete(serverId);
     if (!isPlayQueueSyncEnabled()) return;
@@ -159,6 +191,7 @@ function scheduleQueueSyncByServer(
   nextQueue: QueueItemRef[],
   currentTrack: Track | null,
   currentTime: number,
+  durableClear = false,
 ): void {
   if (!canWriteQueue()) return;
   const previousByServer = queueRefsByServer(previousQueue);
@@ -167,7 +200,7 @@ function scheduleQueueSyncByServer(
   for (const serverId of serverIds) {
     const refs = nextByServer.get(serverId);
     if (!refs) {
-      scheduleQueueClearForServer(serverId);
+      scheduleQueueClearForServer(serverId, durableClear);
       continue;
     }
     cancelPendingQueueSync(serverId);
@@ -182,20 +215,66 @@ function scheduleQueueSyncByServer(
   }
 }
 
-function scheduleQueueClearForServer(serverId: string): void {
+function scheduleQueueClearForServer(serverId: string, durable: boolean): void {
   cancelPendingQueueSync(serverId);
   if (!canWriteQueue()) return;
-  if (!isQueueServerReachable(serverId)) return;
-  const timeout = setTimeout(() => {
-    syncTimeoutByServer.delete(serverId);
-    if (!canWriteQueue()) return;
-    if (!isQueueServerReachable(serverId)) return;
-    void savePlayQueue([], undefined, undefined, serverId).then(
-      () => clearQueuePushFailed(serverId),
-      () => markQueuePushFailed(serverId),
-    );
-  }, SYNC_DEBOUNCE_MS);
+  if (!durable && !isQueueServerReachable(serverId)) return;
+  rememberQueueClear(serverId, durable);
+  const timeout = setTimeout(() => { void flushScheduledClear(serverId); }, SYNC_DEBOUNCE_MS);
   syncTimeoutByServer.set(serverId, timeout);
+}
+
+function flushScheduledClear(serverId: string): Promise<boolean> {
+  const token = pendingQueueClearToken(serverId);
+  if (!token) return Promise.resolve(true);
+  cancelPendingQueueTimer(serverId);
+  if (!canWriteQueue()) return Promise.resolve(false);
+  if (!isQueueServerReachable(serverId)) {
+    markQueuePushFailed(serverId);
+    return Promise.resolve(false);
+  }
+  const active = clearsInFlight.get(serverId);
+  if (active?.token === token) return active.promise;
+  const promise = orderedWrite(serverId, () => {
+    if (pendingQueueClearToken(serverId) !== token) return Promise.resolve(true);
+    if (!canWriteQueue() || !isQueueServerReachable(serverId)) return Promise.resolve(false);
+    return savePlayQueue([], undefined, undefined, serverId).then(
+      () => {
+        if (pendingQueueClearToken(serverId) === token) {
+          forgetQueueClear(serverId, token);
+          clearQueuePushFailed(serverId);
+        }
+        return true;
+      },
+      () => {
+        if (pendingQueueClearToken(serverId) === token) markQueuePushFailed(serverId);
+        return false;
+      },
+    );
+  });
+  clearsInFlight.set(serverId, { token, promise });
+  const done = () => {
+    if (clearsInFlight.get(serverId)?.promise === promise) clearsInFlight.delete(serverId);
+  };
+  void promise.then(done, done);
+  return promise;
+}
+
+/** Replay pending clears after restart/reconnect. A nonempty restored owner
+ * queue supersedes the intent; never erase a server based on stale local state. */
+export async function retryPendingQueueClears(): Promise<void> {
+  if (!canWriteQueue()) return;
+  const pending = pendingQueueClearServers();
+  if (!pending.length) return;
+  const represented = queueRefsByServer(usePlayerStore.getState().queueItems);
+  await Promise.all(pending.map(serverId => {
+    if (represented.has(serverId)) {
+      cancelPendingQueueSync(serverId);
+      return Promise.resolve(true);
+    }
+    if (syncTimeoutByServer.has(serverId)) return Promise.resolve(false);
+    return flushScheduledClear(serverId);
+  }));
 }
 
 /** Debounced push during playback (track advance, resume) — does not suspend idle pull. */
@@ -212,7 +291,7 @@ export function syncUserQueueMutationToServer(
 ): void {
   if (!isPlayQueueSyncEnabled()) return;
   touchQueueMutationClock();
-  scheduleQueueSyncByServer(previousQueue, nextQueue, currentTrack, currentTime);
+  scheduleQueueSyncByServer(previousQueue, nextQueue, currentTrack, currentTime, true);
 }
 
 /** Debounced multi-owner sync for automatic queue repairs; does not suspend idle pull. */
@@ -230,7 +309,7 @@ export function syncUserQueueClearToServers(previousQueue: QueueItemRef[]): void
   if (!isPlayQueueSyncEnabled()) return;
   touchQueueMutationClock();
   for (const serverId of queueRefsByServer(previousQueue).keys()) {
-    scheduleQueueClearForServer(serverId);
+    scheduleQueueClearForServer(serverId, true);
   }
 }
 
@@ -241,8 +320,18 @@ export function flushQueueSyncToServer(
   currentTime: number,
 ): Promise<boolean> {
   const serverId = getPlaybackServerId();
-  cancelPendingQueueSync(serverId);
   if (!isPlayQueueSyncEnabled()) return Promise.resolve(true);
+  // A lifecycle flush must actually send explicit pending clears, rather
+  // than cancel their timer and mistake the empty local queue for a no-op.
+  const pendingClears = pendingQueueClearServers();
+  if (queue.length === 0 && pendingClears.length > 0) {
+    return Promise.all(pendingClears.map(flushScheduledClear))
+      .then(results => results.every(Boolean));
+  }
+  if (pendingQueueClearToken(serverId) && !filterQueueRefsForPlaybackServer(queue).length) {
+    return flushScheduledClear(serverId);
+  }
+  cancelPendingQueueSync(serverId);
   if (!isPlaybackServerReachable()) {
     if (serverId && serverId !== NAVIDROME_PUBLIC_SHARE_SERVER_ID) {
       markQueuePushFailed(serverId);
@@ -260,9 +349,13 @@ export function flushQueueSyncToServer(
  * Does not mutate local player state.
  */
 export function flushPlayQueueForServer(serverProfileId: string): Promise<boolean> {
-  cancelPendingQueueSync(serverProfileId);
   if (!isPlayQueueSyncEnabled()) return Promise.resolve(true);
   if (!serverProfileId) return Promise.resolve(false);
+  if (pendingQueueClearToken(serverProfileId)
+    && !filterQueueRefsForServerProfile(usePlayerStore.getState().queueItems, serverProfileId).length) {
+    return flushScheduledClear(serverProfileId);
+  }
+  cancelPendingQueueSync(serverProfileId);
   if (!isSubsonicServerReachable(serverProfileId)) {
     markQueuePushFailed(serverProfileId);
     return Promise.resolve(false);
@@ -279,8 +372,8 @@ export function flushPlayQueueForServer(serverProfileId: string): Promise<boolea
 export function hasPendingQueueSync(serverId?: string): boolean {
   if (!isPlayQueueSyncEnabled()) return false;
   return serverId === undefined
-    ? syncTimeoutByServer.size > 0
-    : syncTimeoutByServer.has(serverId);
+    ? syncTimeoutByServer.size > 0 || writesByServer.size > 0 || pendingQueueClearServers().length > 0
+    : syncTimeoutByServer.has(serverId) || writesByServer.has(serverId) || Boolean(pendingQueueClearToken(serverId));
 }
 
 /** Last heartbeat timestamp (ms epoch). Used by the playback heartbeat to throttle the 15-second auto-flush cadence. */
@@ -359,5 +452,8 @@ export function _resetQueueSyncForTest(): void {
     clearTimeout(timeout);
   }
   syncTimeoutByServer.clear();
+  forgetAllQueueClears();
+  writesByServer.clear();
+  clearsInFlight.clear();
   lastQueueHeartbeatAtByServer.clear();
 }

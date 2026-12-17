@@ -126,3 +126,18 @@ describe('preparePausedRestoreOnStartup', () => {
     expect(hoisted.prefetchMock).not.toHaveBeenCalled();
   });
 });
+
+it('materializes only the playing track and immediate neighbors on a large restore', async () => {
+  const refs = Array.from({ length: 5500 }, (_, i) => ({ serverId: 'srv', trackId: `t${i}` }));
+  preparePausedRestoreOnStartup(track('t2750'), refs, 2750, 42);
+  await vi.waitFor(() => {
+    expect(hoisted.engineLoadMock).toHaveBeenCalledWith(expect.objectContaining({
+      queueIndex: 1,
+      queue: [
+        expect.objectContaining({ id: 't2749' }),
+        expect.objectContaining({ id: 't2750' }),
+        expect.objectContaining({ id: 't2751' }),
+      ],
+    }));
+  });
+});

@@ -219,6 +219,36 @@ describe('schedulePinnedPlaylistSync', () => {
     expect(useOfflineStore.getState().albums['a.test:pl-1']?.trackIds).toEqual(['t2']);
   });
 
+  it('does not re-run a pin that already has every song (hourly sync of a big playlist)', async () => {
+    const t1 = useLocalPlaybackStore.getState().entries['a.test:t1']!;
+    useLocalPlaybackStore.setState({ entries: { 'a.test:t1': { ...t1, originalBytesVerified: true } } });
+    getPlaylistMock.mockResolvedValue({
+      playlist: { id: 'pl-1', name: 'Road mix', songCount: 1 },
+      songs: [song('t1')],
+    });
+
+    schedulePinnedPlaylistSync('pl-1');
+    await vi.advanceTimersByTimeAsync(700);
+
+    expect(getPlaylistMock).toHaveBeenCalledWith('srv-a', 'pl-1');
+    expect(enqueueMock).not.toHaveBeenCalled();
+    expect(useOfflineStore.getState().albums['a.test:pl-1']?.trackIds).toEqual(['t1']);
+  });
+
+  it('re-runs a complete pin when the playlist was renamed, so its tracks carry the new name', async () => {
+    const t1 = useLocalPlaybackStore.getState().entries['a.test:t1']!;
+    useLocalPlaybackStore.setState({ entries: { 'a.test:t1': { ...t1, originalBytesVerified: true } } });
+    getPlaylistMock.mockResolvedValue({
+      playlist: { id: 'pl-1', name: 'Night mix', songCount: 1 },
+      songs: [song('t1')],
+    });
+
+    schedulePinnedPlaylistSync('pl-1');
+    await vi.advanceTimersByTimeAsync(700);
+
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ albumId: 'pl-1', albumName: 'Night mix' }));
+  });
+
   it('keeps cached tracks when a narrower browse selection hides them', async () => {
     getPlaylistMock.mockResolvedValue({
       playlist: { id: 'pl-1', name: 'Road mix', songCount: 2 },

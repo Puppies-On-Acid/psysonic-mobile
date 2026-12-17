@@ -12,10 +12,11 @@ import {
   isPlaybackIdleLongEnough,
   markPlaybackIdle,
 } from '@/features/playback/store/queuePlaybackIdle';
-import { hasPendingQueueSync } from '@/features/playback/store/queueSync';
+import { hasPendingQueueSync, retryPendingQueueClears } from '@/features/playback/store/queueSync';
 import type { ConnectionStatus } from '@/lib/hooks/useConnectionStatus';
 import { canAutoIdlePlayQueuePull } from '@/app/hooks/usePlayQueueSyncLedState';
 import { IS_MOBILE_SHELL } from '@/lib/util/platform';
+import { isStartupQueueSettled, startupQueueSettled } from '@/features/playback/store/startupQueueSettled';
 
 const IDLE_THRESHOLD_MS = 30_000;
 const POLL_INTERVAL_MS = 10_000;
@@ -38,6 +39,8 @@ export function useIdlePlayQueuePull(status: ConnectionStatus) {
     if (!canAutoIdlePlayQueuePull(status, orbitRole)) return;
 
     const pull = () => {
+      if (IS_MOBILE_SHELL && !isStartupQueueSettled()) return;
+      if (usePlayerStore.getState().isPlaying) return;
       if (inFlightRef.current) return;
       if (isIdleQueuePullSuspended()) return;
       if (isQueueNaturallyEnded()) return;
@@ -62,6 +65,7 @@ export function useIdlePlayQueuePull(status: ConnectionStatus) {
 
     const tick = () => {
       if (!canAutoIdlePlayQueuePull(status, orbitRole)) return;
+      if (!IS_MOBILE_SHELL || isStartupQueueSettled()) void retryPendingQueueClears();
       if (isPlaying) return;
       if (!isPlaybackIdleLongEnough(IDLE_THRESHOLD_MS)) return;
       pull();
@@ -70,12 +74,24 @@ export function useIdlePlayQueuePull(status: ConnectionStatus) {
     // Touch shell: an app swiped away never flushes its position, and in the car
     // Play comes right after launch, so take the server's position once at
     // startup instead of after the idle threshold.
-    if (IS_MOBILE_SHELL && !startupPullDoneRef.current) {
+    let disposed = false;
+    const startupPull = () => {
+      if (disposed || startupPullDoneRef.current) return;
       startupPullDoneRef.current = true;
-      if (!isPlaying) pull();
+      void retryPendingQueueClears();
+      if (!usePlayerStore.getState().isPlaying) pull();
+    };
+    if (IS_MOBILE_SHELL && !startupPullDoneRef.current) {
+      // Startup reconciliation owns the initial restore. Position handoff is
+      // still immediate once it settles, but never races that restore.
+      if (isStartupQueueSettled()) startupPull();
+      else void startupQueueSettled.then(startupPull);
     }
 
     const id = window.setInterval(tick, POLL_INTERVAL_MS);
-    return () => window.clearInterval(id);
+    return () => {
+      disposed = true;
+      window.clearInterval(id);
+    };
   }, [isPlaying, orbitRole, queueItems, status]);
 }
